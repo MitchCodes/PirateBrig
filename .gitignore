@@ -1,0 +1,35 @@
+bin/
+obj/
+*.user
+.vs/
+node_modules/
+src/PirateBrig.Portal/wwwroot/
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Secrets and local state: never commit these
+.env
+.env.*
+!.env.example
+*.token
+*.pem
+*.key
+*.pfx
+*.p12
+credential.key
+
+# Build and test output
+TestResults/
+publish/
+out/
+ui/dist/
+*.log
+
+# Editors and assistants
+.idea/
+.claude/
+.codex/
+.mcp.json
+.aspire/

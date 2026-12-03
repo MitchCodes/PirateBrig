@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <!-- HTTPS entry point for remote AI clients (ADR 028). Runs under its own account, holds no credentials and decides nothing. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RuntimeIdentifiers>win-x64;linux-x64</RuntimeIdentifiers>
+    <AssemblyName>piratebrig-gateway</AssemblyName>
+    <RootNamespace>PirateBrig.Gateway</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\PirateBrig.Core\PirateBrig.Core.csproj" />
+    <ProjectReference Include="..\PirateBrig.McpBridge\PirateBrig.McpBridge.csproj" />
+    <PackageReference Include="ModelContextProtocol.AspNetCore" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="PirateBrig.IntegrationTests" />
+  </ItemGroup>
+</Project>

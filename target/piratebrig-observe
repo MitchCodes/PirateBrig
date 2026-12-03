@@ -1,0 +1,465 @@
+#!/usr/bin/python3 -I
+# piratebrig-observe: restricted, read-only target-side helper for the PirateBrig management broker.
+#
+# Installed by a human administrator after review (see docs/TARGET_HELPER.md). The broker never installs it.
+# It is meant to be the forced command of a dedicated, unprivileged SSH key:
+#
+#   command="/usr/local/sbin/piratebrig-observe",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty,no-user-rc ssh-ed25519 AAAA...
+#
+# Contract:
+#   * The verb comes from SSH_ORIGINAL_COMMAND and must be one word from a closed table. Anything else is refused.
+#   * Arguments arrive as one bounded JSON object on a single line of stdin (newline-terminated) and are validated
+#     here again. The helper reads exactly one line and does not wait for the stream to close. Nothing from the caller
+#     is ever placed on a shell command line. Every subprocess uses an argument list and an absolute program path.
+#   * Output is one JSON object on stdout, projected to allowlisted fields. Container environment variables,
+#     labels (except the two Compose identity labels), mounts, command lines and raw inspect data never leave the host.
+#   * This helper performs no writes. Service and container control live in the separate piratebrig-operate helper,
+#     bound to a different key.
+#
+# Exit codes: 0 ok, 2 bad request, 3 unsupported on this host, 4 not found, 5 internal failure.
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+SCHEMA = 1
+VERSION = "1.0.0"
+MAX_STDIN = 16 * 1024
+MAX_OUTPUT = 512 * 1024
+MAX_MESSAGE = 4096
+SUBPROCESS_TIMEOUT = 10
+
+UNIT_RE = re.compile(r"^[A-Za-z0-9@._:-]{1,128}$")
+CONTAINER_ID_RE = re.compile(r"^[0-9a-f]{12,64}$")
+REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "vfat", "exfat", "ntfs", "ntfs3"}
+
+SYSTEMCTL = "/usr/bin/systemctl"
+JOURNALCTL = "/usr/bin/journalctl"
+DOCKER_CANDIDATES = ("/usr/bin/docker", "/usr/local/bin/docker")
+
+ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "LANG": "C", "TZ": "UTC"}
+
+
+class Refused(Exception):
+    def __init__(self, code, reason):
+        super().__init__(reason)
+        self.code = code
+        self.reason = reason
+
+
+def run(argv, timeout=SUBPROCESS_TIMEOUT, limit=MAX_OUTPUT * 4):
+    """Run a fixed program with an argument list. No shell. Output is bounded; stderr is discarded."""
+    if not os.path.isabs(argv[0]) or not os.access(argv[0], os.X_OK):
+        raise Refused(3, "unsupported")
+    try:
+        p = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                           env=ENV, timeout=timeout, check=False, close_fds=True)
+    except subprocess.TimeoutExpired:
+        raise Refused(5, "timeout")
+    return p.returncode, p.stdout[:limit].decode("utf-8", "replace")
+
+
+def docker_path():
+    for c in DOCKER_CANDIDATES:
+        if os.access(c, os.X_OK):
+            return c
+    raise Refused(3, "unsupported")
+
+
+def clean(text, limit=MAX_MESSAGE):
+    """Strip control characters and bound length. Content stays untrusted; the broker redacts and labels it."""
+    if not isinstance(text, str):
+        return ""
+    return "".join(ch if ch >= " " and ch != "\x7f" else " " for ch in text)[:limit]
+
+
+def read_args():
+    data = sys.stdin.buffer.readline(MAX_STDIN + 1)
+    if len(data) > MAX_STDIN:
+        raise Refused(2, "request too large")
+    if not data.strip():
+        return {}
+    try:
+        value = json.loads(data.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        raise Refused(2, "malformed request")
+    if not isinstance(value, dict):
+        raise Refused(2, "malformed request")
+    return value
+
+
+def only(args, allowed):
+    extra = set(args) - set(allowed)
+    if extra:
+        raise Refused(2, "unknown field")
+
+
+# ---------------------------------------------------------------- metrics
+
+def cpu_times():
+    with open("/proc/stat", "r", encoding="ascii") as f:
+        parts = f.readline().split()
+    values = [int(x) for x in parts[1:9]]
+    idle = values[3] + values[4]
+    return sum(values), idle
+
+
+def verb_metrics(args):
+    only(args, ())
+    t1, i1 = cpu_times()
+    time.sleep(0.5)
+    t2, i2 = cpu_times()
+    cpu = None
+    if t2 > t1:
+        cpu = round(100.0 * (1.0 - (i2 - i1) / float(t2 - t1)), 2)
+
+    mem = {}
+    with open("/proc/meminfo", "r", encoding="ascii") as f:
+        for line in f:
+            k, _, rest = line.partition(":")
+            if k in ("MemTotal", "MemAvailable"):
+                mem[k] = int(rest.split()[0]) * 1024
+    total = mem.get("MemTotal")
+    used = total - mem["MemAvailable"] if total is not None and "MemAvailable" in mem else None
+
+    disks = []
+    seen = set()
+    with open("/proc/mounts", "r", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            fields = line.split()
+            if len(fields) < 3 or fields[2] not in REAL_FS:
+                continue
+            mount = fields[1].replace("\\040", " ")
+            if mount in seen or len(disks) >= 32:
+                continue
+            seen.add(mount)
+            try:
+                s = os.statvfs(mount)
+            except OSError:
+                continue
+            size = s.f_blocks * s.f_frsize
+            if size <= 0:
+                continue
+            disks.append({"mount": clean(mount, 256), "usedBytes": size - s.f_bfree * s.f_frsize, "totalBytes": size})
+
+    rx = tx = 0
+    with open("/proc/net/dev", "r", encoding="ascii", errors="replace") as f:
+        for line in f.readlines()[2:]:
+            name, _, rest = line.partition(":")
+            if name.strip() == "lo":
+                continue
+            cols = rest.split()
+            if len(cols) >= 9:
+                rx += int(cols[0])
+                tx += int(cols[8])
+
+    with open("/proc/uptime", "r", encoding="ascii") as f:
+        uptime = int(float(f.read().split()[0]))
+
+    return {"cpuPercent": cpu, "memoryUsedBytes": used, "memoryTotalBytes": total, "disks": disks,
+            "networkRxBytes": rx, "networkTxBytes": tx, "uptimeSeconds": uptime, "sampleWindowSeconds": 1,
+            "sampledAt": int(time.time())}
+
+
+# ---------------------------------------------------------------- services
+
+def check_unit(unit):
+    if not isinstance(unit, str) or not UNIT_RE.match(unit) or unit.startswith("-"):
+        raise Refused(2, "invalid unit")
+    return unit
+
+
+def verb_services(args):
+    only(args, ("units",))
+    units = args.get("units")
+    if not isinstance(units, list) or not 1 <= len(units) <= 64:
+        raise Refused(2, "invalid units")
+    out = []
+    for unit in units:
+        check_unit(unit)
+        code, text = run([SYSTEMCTL, "show", "--no-pager", "--property=ActiveState,SubState,UnitFileState,LoadState,StateChangeTimestampMonotonic,ActiveEnterTimestamp", "--", unit])
+        props = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+        if code != 0 or props.get("LoadState") in (None, "not-found"):
+            out.append({"unit": unit, "state": "unknown", "startMode": None, "lastTransitionAt": None})
+            continue
+        ts = None
+        raw = props.get("ActiveEnterTimestamp", "")
+        if raw:
+            c2, epoch = run(["/usr/bin/date", "--date", raw, "+%s"])
+            if c2 == 0 and epoch.strip().isdigit():
+                ts = int(epoch.strip())
+        out.append({"unit": unit, "state": clean(props.get("ActiveState", "unknown"), 32),
+                    "startMode": clean(props.get("UnitFileState", ""), 32) or None, "lastTransitionAt": ts})
+    return {"services": out}
+
+
+# ---------------------------------------------------------------- containers
+
+def check_container(value):
+    if not isinstance(value, str) or not CONTAINER_ID_RE.match(value):
+        raise Refused(2, "invalid container id")
+    return value
+
+
+def project_container(c):
+    """Allowlisted projection of docker inspect. Everything not named here stays on the host."""
+    state = c.get("State") or {}
+    health = (state.get("Health") or {}).get("Status")
+    labels = (c.get("Config") or {}).get("Labels") or {}
+    ports = []
+    for key, bindings in ((c.get("NetworkSettings") or {}).get("Ports") or {}).items():
+        number, _, proto = key.partition("/")
+        if number.isdigit() and len(ports) < 64:
+            ports.append({"port": int(number), "protocol": "udp" if proto == "udp" else "tcp",
+                          "exposure": "host" if bindings else "internal"})
+    image = c.get("Image") or ""
+    return {
+        "nativeId": c.get("Id", ""),
+        "name": clean((c.get("Name") or "").lstrip("/"), 128),
+        "state": clean(state.get("Status") or "unknown", 32),
+        "healthStatus": clean(health, 32) if health else None,
+        "imageDigest": image if re.match(r"^sha256:[0-9a-f]{64}$", image) else None,
+        "restartCount": c.get("RestartCount") if isinstance(c.get("RestartCount"), int) else None,
+        "ports": ports,
+        "startedAt": clean(state.get("StartedAt") or "", 40) or None,
+        "composeProject": clean(labels.get("com.docker.compose.project") or "", 64) or None,
+        "composeService": clean(labels.get("com.docker.compose.service") or "", 64) or None,
+    }
+
+
+def verb_containers(args):
+    only(args, ())
+    docker = docker_path()
+    code, text = run([docker, "ps", "--all", "--quiet", "--no-trunc"])
+    if code != 0:
+        raise Refused(3, "unsupported")
+    ids = [i for i in text.split() if CONTAINER_ID_RE.match(i)][:500]
+    if not ids:
+        return {"containers": []}
+    code, text = run([docker, "inspect", "--type", "container", "--"] + ids, timeout=20, limit=32 * 1024 * 1024)
+    if code != 0:
+        raise Refused(5, "inspect failed")
+    try:
+        inspected = json.loads(text)
+    except ValueError:
+        raise Refused(5, "inspect unreadable")
+    return {"containers": [project_container(c) for c in inspected if isinstance(c, dict)]}
+
+
+UNITS = {"b": 1, "kb": 1000, "mb": 1000 ** 2, "gb": 1000 ** 3, "tb": 1000 ** 4,
+         "kib": 1024, "mib": 1024 ** 2, "gib": 1024 ** 3, "tib": 1024 ** 4}
+
+
+def parse_size(text):
+    m = re.match(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*([A-Za-z]+)\s*$", text or "")
+    if not m or m.group(2).lower() not in UNITS:
+        return None
+    return int(float(m.group(1)) * UNITS[m.group(2).lower()])
+
+
+def verb_container_stats(args):
+    only(args, ("id",))
+    cid = check_container(args.get("id"))
+    docker = docker_path()
+    code, text = run([docker, "stats", "--no-stream", "--no-trunc", "--format", "{{.CPUPerc}}|{{.MemUsage}}|{{.NetIO}}", "--", cid], timeout=15)
+    if code != 0 or not text.strip():
+        raise Refused(4, "not found")
+    cpu_s, _, rest = text.strip().splitlines()[0].partition("|")
+    mem_s, _, net_s = rest.partition("|")
+    used_s, _, limit_s = mem_s.partition("/")
+    rx_s, _, tx_s = net_s.partition("/")
+    cpu = None
+    try:
+        cpu = float(cpu_s.strip().rstrip("%"))
+    except ValueError:
+        pass
+    return {"cpuPercent": cpu, "memoryUsedBytes": parse_size(used_s), "memoryLimitBytes": parse_size(limit_s),
+            "networkRxBytes": parse_size(rx_s), "networkTxBytes": parse_size(tx_s), "sampleWindowSeconds": 1,
+            "sampledAt": int(time.time())}
+
+
+# ---------------------------------------------------------------- logs
+
+PRIORITY = {"error": "3", "warning": "4", "info": "6"}
+
+
+def epoch(value, name):
+    if not isinstance(value, int) or isinstance(value, bool) or not 0 < value < 4102444800:
+        raise Refused(2, "invalid " + name)
+    return value
+
+
+def verb_logs(args):
+    only(args, ("source", "subject", "since", "until", "severity", "max"))
+    source = args.get("source")
+    since = epoch(args.get("since"), "since")
+    until = epoch(args.get("until"), "until")
+    if until < since or until - since > 86400:
+        raise Refused(2, "invalid range")
+    limit = args.get("max")
+    if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 2001:
+        raise Refused(2, "invalid max")
+    severity = args.get("severity")
+    if severity is not None and severity not in PRIORITY:
+        raise Refused(2, "invalid severity")
+
+    events = []
+    if source in ("system", "service"):
+        argv = [JOURNALCTL, "--no-pager", "--output=json", "--utc", "--since", "@%d" % since, "--until", "@%d" % until, "--lines", str(limit)]
+        if severity:
+            argv += ["--priority", "0..%s" % PRIORITY[severity]]
+        if source == "service":
+            argv += ["--unit", check_unit(args.get("subject"))]
+        elif args.get("subject") is not None:
+            raise Refused(2, "subject not allowed")
+        code, text = run(argv, timeout=15, limit=16 * 1024 * 1024)
+        if code not in (0, 1):
+            raise Refused(5, "journal failed")
+        for line in text.splitlines():
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            message = entry.get("MESSAGE")
+            if not isinstance(message, str):
+                continue  # binary or structured payloads are dropped, not guessed at
+            try:
+                ts = int(entry.get("__REALTIME_TIMESTAMP", "0")) // 1000000
+            except (TypeError, ValueError):
+                continue
+            events.append({"timestamp": ts, "severity": clean(str(entry.get("PRIORITY", "6")), 8), "message": clean(message)})
+    elif source == "container":
+        cid = check_container(args.get("subject"))
+        docker = docker_path()
+        argv = [docker, "logs", "--timestamps", "--since", str(since), "--until", str(until), "--tail", str(limit), "--", cid]
+        try:
+            p = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=ENV,
+                               timeout=15, check=False, close_fds=True)
+        except subprocess.TimeoutExpired:
+            raise Refused(5, "timeout")
+        if p.returncode != 0:
+            raise Refused(4, "not found")
+        for stream, level in ((p.stdout, "info"), (p.stderr, "error")):
+            if severity and PRIORITY[level] > PRIORITY[severity]:
+                continue
+            for line in stream[:8 * 1024 * 1024].decode("utf-8", "replace").splitlines():
+                stamp, _, message = line.partition(" ")
+                c, e = run(["/usr/bin/date", "--date", stamp, "+%s"]) if re.match(r"^[0-9T:.Z+-]{20,40}$", stamp) else (1, "")
+                if c != 0 or not e.strip().isdigit():
+                    continue
+                events.append({"timestamp": int(e.strip()), "severity": level, "message": clean(message)})
+        events.sort(key=lambda x: x["timestamp"])
+    else:
+        raise Refused(2, "invalid source")
+    return {"events": events[:limit]}
+
+
+PROCESS_PREFIX_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+def process_snapshot(page):
+    out = {}
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        try:
+            with open("/proc/%s/stat" % d, "r", encoding="utf-8", errors="replace") as f:
+                s = f.read()
+        except OSError:
+            continue  # the process exited between listing and reading
+        left, right = s.find("("), s.rfind(")")
+        if left < 0 or right < 0:
+            continue
+        rest = s[right + 2:].split()
+        try:
+            out[int(d)] = (s[left + 1:right], int(rest[11]) + int(rest[12]), int(rest[21]) * page)
+        except (IndexError, ValueError):
+            continue
+    return out
+
+
+def verb_processes(args):
+    """Process identity and resource use only. Command lines and environments are never read."""
+    only(args, ("prefix", "sort", "max"))
+    prefix = args.get("prefix")
+    if prefix is not None and (not isinstance(prefix, str) or not PROCESS_PREFIX_RE.match(prefix)):
+        raise Refused(2, "invalid prefix")
+    sort = args.get("sort", "cpu")
+    if sort not in ("cpu", "memory", "name"):
+        raise Refused(2, "invalid sort")
+    limit = args.get("max", 25)
+    if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
+        raise Refused(2, "invalid max")
+    page = os.sysconf("SC_PAGE_SIZE")
+    hz = float(os.sysconf("SC_CLK_TCK"))
+    first = process_snapshot(page)
+    time.sleep(0.5)
+    second = process_snapshot(page)
+    rows = []
+    for pid, (name, ticks, rss) in second.items():
+        if prefix is not None and not name.startswith(prefix):
+            continue
+        before = first.get(pid)
+        cpu = round(max(0.0, (ticks - before[1]) / hz / 0.5 * 100.0), 2) if before and before[0] == name else None
+        rows.append({"pid": pid, "name": clean(name, 64), "cpuPercent": cpu, "memoryBytes": rss})
+    if sort == "name":
+        rows.sort(key=lambda r: (r["name"], r["pid"]))
+    elif sort == "memory":
+        rows.sort(key=lambda r: -r["memoryBytes"])
+    else:
+        rows.sort(key=lambda r: -(r["cpuPercent"] or 0.0))
+    return {"processes": rows[:limit]}
+
+
+def verb_version(args):
+    only(args, ())
+    caps = ["system.metrics", "system.processes"]
+    if os.access(SYSTEMCTL, os.X_OK):
+        caps.append("systemd.services")
+    if os.access(JOURNALCTL, os.X_OK):
+        caps.append("system.logs")
+    if any(os.access(c, os.X_OK) for c in DOCKER_CANDIDATES):
+        caps += ["docker.observe", "docker.logs"]
+    return {"capabilities": caps, "kernel": clean(os.uname().release, 64)}
+
+
+VERBS = {
+    "version": verb_version,
+    "metrics": verb_metrics,
+    "services": verb_services,
+    "containers": verb_containers,
+    "container-stats": verb_container_stats,
+    "logs": verb_logs,
+    "processes": verb_processes,
+}
+
+
+def main():
+    # With a forced command, sshd places what the client asked for here. A direct invocation may pass the verb as argv[1].
+    requested = os.environ.get("SSH_ORIGINAL_COMMAND")
+    if requested is None:
+        requested = sys.argv[1] if len(sys.argv) == 2 else ""
+    try:
+        handler = VERBS.get(requested)
+        if handler is None:
+            raise Refused(2, "unknown verb")
+        body = handler(read_args())
+        body.update({"schema": SCHEMA, "wrapperVersion": VERSION, "ok": True})
+        payload = json.dumps(body, ensure_ascii=True, separators=(",", ":"))
+        if len(payload) > MAX_OUTPUT:
+            raise Refused(5, "output too large")
+        sys.stdout.write(payload + "\n")
+        return 0
+    except Refused as r:
+        sys.stdout.write(json.dumps({"schema": SCHEMA, "wrapperVersion": VERSION, "ok": False, "error": r.reason}) + "\n")
+        return r.code
+    except Exception:  # never let a traceback, path or value reach the caller
+        sys.stdout.write(json.dumps({"schema": SCHEMA, "wrapperVersion": VERSION, "ok": False, "error": "internal"}) + "\n")
+        return 5
+
+
+if __name__ == "__main__":
+    sys.exit(main())

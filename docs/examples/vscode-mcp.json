@@ -1,0 +1,9 @@
+{
+  "servers": {
+    "piratebrig": {
+      "type": "stdio",
+      "command": "<path to piratebrig-mcp>",
+      "args": ["--agent", "my-agent"]
+    }
+  }
+}

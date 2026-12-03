@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RuntimeIdentifiers>win-x64;linux-x64</RuntimeIdentifiers>
+    <AssemblyName>piratebrig-portal</AssemblyName>
+    <RootNamespace>PirateBrig.Portal</RootNamespace>
+    <InvariantGlobalization>false</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\PirateBrig.Core\PirateBrig.Core.csproj" />
+    <ProjectReference Include="..\PirateBrig.Broker\PirateBrig.Broker.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="PirateBrig.IntegrationTests" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The React source is built by npm (see scripts/publish.ps1) into wwwroot. It is not compiled or copied by MSBuild. -->
+    <Content Remove="ui\**" />
+    <None Remove="ui\**" />
+    <Compile Remove="ui\**" />
+  </ItemGroup>
+</Project>

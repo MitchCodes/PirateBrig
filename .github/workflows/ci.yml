@@ -1,0 +1,183 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: "1"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+
+jobs:
+  windows:
+    name: Build and test (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: src/PirateBrig.Portal/ui/package-lock.json
+      - name: Install front-end packages
+        shell: pwsh
+        working-directory: src/PirateBrig.Portal/ui
+        run: npm ci --no-audit --no-fund
+      - name: Build and run the test suites
+        shell: pwsh
+        run: ./scripts/test.ps1
+      - name: Note what this run could not cover
+        if: always()
+        shell: pwsh
+        run: |
+          @'
+          ### What this job did not cover
+          Hosted Windows runners have no WSL, so the integration tests that start an `sshd` or publish the Linux build inside WSL report as skipped here. The Linux job below runs the Linux identity and permission checks directly.
+          '@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+  linux:
+    name: Linux harness checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Publish the Linux harness
+        run: dotnet publish tests/PirateBrig.LinuxHarness -c Release -r linux-x64 --self-contained -o "$RUNNER_TEMP/linux-harness" -nologo -v q
+      - name: Run the Linux checks
+        run: |
+          set -o pipefail
+          bash tests/fixtures/linux/run-harness.sh "$RUNNER_TEMP/linux-harness" checks | tee "$RUNNER_TEMP/checks.txt"
+          if grep -q '^FAIL' "$RUNNER_TEMP/checks.txt"; then echo "a Linux check failed" >&2; exit 1; fi
+          [ "$(grep -c '^PASS' "$RUNNER_TEMP/checks.txt")" -gt 0 ] || { echo "no check reported PASS" >&2; exit 1; }
+
+  front-end:
+    name: Front end
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: src/PirateBrig.Portal/ui
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: src/PirateBrig.Portal/ui/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npx tsc --noEmit
+      - run: npm test
+      - run: npm run build
+
+  docker:
+    name: Docker image and smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the image (locked restore)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          push: false
+          tags: piratebrig:ci
+          build-args: |
+            REVISION=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Start it
+        run: |
+          docker run -d --name piratebrig --read-only \
+            --tmpfs /run --tmpfs /tmp \
+            --cap-drop ALL --cap-add CHOWN --cap-add FOWNER --cap-add FSETID --cap-add DAC_READ_SEARCH \
+            --cap-add KILL --cap-add SETUID --cap-add SETGID --cap-add SETPCAP \
+            --security-opt no-new-privileges \
+            -v pb-data:/var/lib/piratebrig/data -v pb-keys:/var/lib/piratebrig/keys \
+            -v pb-certs:/etc/piratebrig-gateway -v pb-agents:/var/lib/piratebrig-agents \
+            -p 127.0.0.1:5174:5174 -p 127.0.0.1:8443:8443 \
+            piratebrig:ci
+      - name: Wait for the health check
+        run: |
+          for _ in $(seq 1 60); do
+            state="$(docker inspect -f '{{.State.Health.Status}}' piratebrig)"
+            [ "$state" = healthy ] && exit 0
+            [ "$(docker inspect -f '{{.State.Running}}' piratebrig)" = true ] || { docker logs piratebrig; exit 1; }
+            sleep 2
+          done
+          docker logs piratebrig
+          echo "the container did not become healthy" >&2
+          exit 1
+      - name: Check who runs what
+        run: |
+          docker exec piratebrig ps -eo uid,args | grep -E 'piratebrig-(broker|portal|gateway)'
+          for entry in broker:10001 portal:10002 gateway:10003; do
+            name="${entry%%:*}"; id="${entry##*:}"
+            docker exec piratebrig ps -eo uid,args | awk -v n="piratebrig-$name" -v u="$id" '$0 ~ n && $1 == u { found = 1 } END { exit !found }' \
+              || { echo "piratebrig-$name is not running as uid $id" >&2; exit 1; }
+          done
+          ! docker exec piratebrig ps -eo uid,args | awk '$1 == 0 && /piratebrig-(broker|portal|gateway)/ { found = 1 } END { exit !found }'
+      - name: Portal and gateway answer as designed
+        run: |
+          code="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5174/)"
+          [ "$code" = 200 ] || { echo "portal answered $code, expected 200" >&2; exit 1; }
+          code="$(curl -sk -o /dev/null -w '%{http_code}' -X POST https://127.0.0.1:8443/mcp -H 'content-type: application/json' -d '{}')"
+          [ "$code" = 401 ] || { echo "gateway answered $code without a token, expected 401" >&2; exit 1; }
+      - name: The adapter starts as the agent account
+        run: |
+          # No agent is enrolled in a fresh container (enrolling needs the administrator's password, which CI never has), so the
+          # adapter stops with exit code 4 and says no token exists. This shows the program starts under that account; it does not
+          # prove the broker accepts the account. The agent and admin identity checks are in the Linux harness job.
+          set +e
+          docker exec -i -u 10004 piratebrig /opt/piratebrig/mcp/piratebrig-mcp --agent ci-check < /dev/null > /dev/null 2> "$RUNNER_TEMP/agent.err"
+          code=$?
+          cat "$RUNNER_TEMP/agent.err"
+          [ "$code" = 4 ] || { echo "expected exit code 4, got $code" >&2; exit 1; }
+      - name: Stop cleanly
+        run: |
+          start="$(date +%s)"
+          docker stop -t 30 piratebrig > /dev/null
+          [ "$(docker inspect -f '{{.State.ExitCode}}' piratebrig)" = 0 ] || { docker logs piratebrig; exit 1; }
+          echo "stopped in $(( $(date +%s) - start )) s"
+      - name: Container log
+        if: failure()
+        run: docker logs piratebrig || true
+
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan the history and the tree (gitleaks 8.30.1, by digest)
+        run: |
+          # .gitleaks.toml allows only the synthetic credentials the tests need. A real-looking secret anywhere else fails here.
+          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            detect --source /repo -c /repo/.gitleaks.toml --redact --no-banner --verbose

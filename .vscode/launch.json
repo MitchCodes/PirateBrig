@@ -1,0 +1,23 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "PirateBrig AppHost (Aspire, development)",
+      "type": "coreclr",
+      "request": "launch",
+      "preLaunchTask": "build apphost",
+      "program": "${workspaceFolder}/src/PirateBrig.AppHost/bin/Debug/net10.0/piratebrig-apphost.dll",
+      "cwd": "${workspaceFolder}/src/PirateBrig.AppHost",
+      "stopAtEntry": false,
+      "serverReadyAction": { "action": "openExternally", "pattern": "Now listening on: (https?://\S+)", "uriFormat": "%s" },
+      "env": {
+        "ASPNETCORE_ENVIRONMENT": "Development",
+        "DOTNET_ENVIRONMENT": "Development",
+        "ASPNETCORE_URLS": "http://localhost:15138",
+        "ASPIRE_DASHBOARD_OTLP_ENDPOINT_URL": "http://localhost:19138",
+        "ASPIRE_RESOURCE_SERVICE_ENDPOINT_URL": "http://localhost:20138",
+        "ASPIRE_ALLOW_UNSECURED_TRANSPORT": "true"
+      }
+    }
+  ]
+}

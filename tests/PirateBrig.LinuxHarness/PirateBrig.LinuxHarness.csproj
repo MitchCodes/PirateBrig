@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Runs the real broker code on Linux for the checks that Windows test executables cannot make. Published and run in WSL by LinuxBrokerTests. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RuntimeIdentifiers>win-x64;linux-x64</RuntimeIdentifiers>
+    <AssemblyName>piratebrig-linux-harness</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\PirateBrig.Core\PirateBrig.Core.csproj" />
+    <ProjectReference Include="..\..\src\PirateBrig.Broker\PirateBrig.Broker.csproj" />
+  </ItemGroup>
+</Project>

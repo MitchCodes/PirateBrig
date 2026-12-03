@@ -1,0 +1,355 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Renci.SshNet;
+using Renci.SshNet.Common;
+using PirateBrig.Broker.Providers;
+using PirateBrig.Core;
+
+namespace PirateBrig.Broker.Connections;
+
+public sealed record SshEndpoint(IPAddress Address, int Port, string Username, string Fingerprint, string Authentication);
+public sealed record SshCommandResult(int ExitStatus, string Stdout, string Stderr, bool Truncated);
+
+/// <summary>Runs one command on a pinned host. Replaceable so rules can be tested without a host.</summary>
+public interface ISshCommandRunner
+{
+    Task<SshCommandResult> RunAsync(SshEndpoint endpoint, byte[] secret, string commandText, TimeSpan timeout, int maxBytes, CancellationToken ct);
+}
+
+/// <summary>
+/// SSH.NET command runner with the same identity rules as the rest of the broker: it connects only to the approved
+/// address and accepts only the pinned host key. No terminal, no agent forwarding, no port forwarding, bounded output.
+/// </summary>
+public sealed class SshNetCommandRunner(BrokerOptions options) : ISshCommandRunner
+{
+    public async Task<SshCommandResult> RunAsync(SshEndpoint endpoint, byte[] secret, string commandText, TimeSpan timeout, int maxBytes, CancellationToken ct)
+    {
+        AuthenticationMethod auth;
+        try
+        {
+            auth = endpoint.Authentication == "password"
+                ? new PasswordAuthenticationMethod(endpoint.Username, secret.ToArray())
+                : new PrivateKeyAuthenticationMethod(endpoint.Username, new PrivateKeyFile(new MemoryStream(secret.ToArray(), writable: false)));
+        }
+        catch (Exception e) when (e is SshException or InvalidOperationException or ArgumentException or FormatException)
+        {
+            throw new ToolException(ErrorCodes.CredentialUnavailable);
+        }
+
+        var info = new ConnectionInfo(endpoint.Address.ToString(), endpoint.Port, endpoint.Username, auth) { Timeout = TimeSpan.FromSeconds(options.ConnectDeadlineSeconds), RetryAttempts = 1 };
+        using var client = new SshClient(info) { KeepAliveInterval = Timeout.InfiniteTimeSpan };
+        var rejected = false;
+        client.HostKeyReceived += (_, e) =>
+        {
+            var presented = Encoding.ASCII.GetBytes("SHA256:" + e.FingerPrintSHA256.TrimEnd('='));
+            e.CanTrust = CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(endpoint.Fingerprint.TrimEnd('=')), presented);
+            if (!e.CanTrust) rejected = true;
+        };
+        try { await client.ConnectAsync(ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception e)
+        {
+            // Nothing from the exception is surfaced: it can contain banner text or other target-controlled content.
+            if (rejected) throw new ToolException(ErrorCodes.TrustFailure);
+            if (e is SshAuthenticationException) throw new ToolException(ErrorCodes.CredentialUnavailable);
+            if (e is SshOperationTimeoutException or TimeoutException) throw new ToolException(ErrorCodes.Timeout);
+            throw new ToolException(ErrorCodes.TargetUnavailable);
+        }
+
+        using var command = client.CreateCommand(commandText);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(timeout);
+        // SSH.NET reads can block without observing the token. Dropping the connection is what actually releases them.
+        await using var abort = limit.Token.Register(() => { try { client.Disconnect(); } catch (Exception) { } });
+        var truncated = false;
+
+        async Task<string> Drain(Stream stream)
+        {
+            using var buffer = new MemoryStream();
+            var chunk = new byte[8192];
+            try
+            {
+                int n;
+                while ((n = await stream.ReadAsync(chunk, limit.Token).ConfigureAwait(false)) > 0)
+                {
+                    if (buffer.Length + n > maxBytes)
+                    {
+                        buffer.Write(chunk, 0, (int)(maxBytes - buffer.Length));
+                        truncated = true;
+                        // Stop the remote side from streaming more into memory.
+                        try { client.Disconnect(); } catch (Exception) { }
+                        break;
+                    }
+                    buffer.Write(chunk, 0, n);
+                }
+            }
+            catch (Exception e) when (e is IOException or ObjectDisposedException or SshException or OperationCanceledException or InvalidOperationException) { }
+            return Encoding.UTF8.GetString(buffer.ToArray()).Replace("\0", "", StringComparison.Ordinal);
+        }
+
+        try
+        {
+            var execution = command.ExecuteAsync(limit.Token);
+            var stdout = Drain(command.OutputStream);
+            var stderr = Drain(command.ExtendedOutputStream);
+            var texts = await Task.WhenAll(stdout, stderr).ConfigureAwait(false);
+            try { await execution.ConfigureAwait(false); } catch (Exception e) when (e is SshException or OperationCanceledException or ObjectDisposedException or InvalidOperationException) { }
+            if (ct.IsCancellationRequested) throw new OperationCanceledException(ct);
+            if (limit.IsCancellationRequested && !truncated) throw new ToolException(ErrorCodes.Timeout);
+            return new SshCommandResult(command.ExitStatus ?? -1, texts[0], texts[1], truncated);
+        }
+        catch (Exception e) when (e is SshException or IOException or ObjectDisposedException or InvalidOperationException)
+        {
+            // The command may have started. The outcome is unknown; nothing is retried.
+            throw new ToolException(ErrorCodes.TargetUnavailable);
+        }
+    }
+}
+
+/// <summary>
+/// Run commands on a host over SSH, under per-connection allow and deny rules. Commands are argv arrays rendered
+/// into one exactly-quoted string (see <see cref="SshCommandRules"/>). Shell features need an explicit raw-shell grant.
+/// </summary>
+public sealed class SshConnector(ISshCommandRunner runner) : IConnector, IRememberable, IDescribable
+{
+    public string Type => "ssh";
+    public string Title => "SSH";
+    public string Description => "Run commands on a host over SSH under allow and deny rules, with a pinned host key.";
+    public bool RequiresSecret => true;
+
+    public IReadOnlyList<OperationDef> Operations { get; } =
+    [
+        new("exec", "Run a command", "Run one command on the host. Send the command as argv: an array of words, the program first. Pipes, redirection and substitution are not available unless the connection grants raw shell, in which case send 'shell' with the text instead.",
+            Schema.Element(Schema.Obj([], ("argv", Schema.Arr(Schema.Str(SshCommandRules.MaxWordLength, min: 0), SshCommandRules.MaxWords, 1, description: "The program and its arguments, one word per element.")),
+                ("shell", Schema.Str(SshCommandRules.MaxRenderedLength, "Raw shell text. Only when raw shell is granted.")), ("timeoutSeconds", Schema.Int(1, 600)))), Risk.Unbounded, false),
+    ];
+
+    public sealed record Config(string Address, string Username, string Fingerprint, int Port = 22, string Authentication = "key", string Mode = "standard",
+        IReadOnlyList<string>? Allow = null, IReadOnlyList<string>? Deny = null, bool AcknowledgeRisky = false, int TimeoutSeconds = 30, int MaxOutputBytes = 262144, string Helper = DefaultHelper);
+
+    public const string DefaultHelper = "/usr/local/sbin/piratebrig-exec";
+    private const int MaxRequestWord = 150_000;
+
+    private sealed record ExecArgs(IReadOnlyList<string>? Argv = null, string? Shell = null, int? TimeoutSeconds = null);
+
+    private static Config Read(JsonElement config) => StrictJson.Read<Config>(config, "config");
+
+    public JsonElement NormalizeConfig(JsonElement config)
+    {
+        Config c;
+        try { c = Read(config); } catch (ToolException) { throw new ConnectionConfigException(["config: not valid"]); }
+        var errors = new List<string>();
+        if (!IPAddress.TryParse(c.Address, out var ip)) errors.Add("address: must be an IP address, not a name");
+        else if (AddressPolicy.IsForbidden(ip)) errors.Add("address: this address is not allowed (loopback, link-local, multicast)");
+        if (c.Port is < 1 or > 65535) errors.Add("port: out of range");
+        if (!Regex.IsMatch(c.Username ?? "", "^[A-Za-z_][A-Za-z0-9_.-]{0,31}\\z")) errors.Add("username: not valid");
+        if (!Regex.IsMatch(c.Fingerprint ?? "", "^SHA256:[A-Za-z0-9+/]{43}\\z")) errors.Add("fingerprint: must be SHA256: followed by 43 characters");
+        if (c.Authentication is not ("key" or "password")) errors.Add("authentication: key or password");
+        if (c.Mode is not ("standard" or "strict")) errors.Add("mode: standard or strict");
+        if (!Regex.IsMatch(c.Helper ?? "", "^/[A-Za-z0-9_./-]{1,200}\\z") || (c.Helper ?? "").Contains("//") || (c.Helper ?? "").Contains("/../") || (c.Helper ?? "").EndsWith("/..", StringComparison.Ordinal)) errors.Add("helper: an absolute path of letters, digits and _ . / - only");
+        if (c.TimeoutSeconds is < 1 or > 600) errors.Add("timeoutSeconds: 1 to 600");
+        if (c.MaxOutputBytes is < 1024 or > 4 * 1024 * 1024) errors.Add("maxOutputBytes: 1024 to 4194304");
+
+        var allow = (c.Allow ?? []).ToList();
+        var deny = (c.Deny ?? []).ToList();
+        if (allow.Count > SshCommandRules.MaxRules || deny.Count > SshCommandRules.MaxRules) errors.Add($"rules: at most {SshCommandRules.MaxRules} each");
+        var risky = new SortedSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < allow.Count; i++)
+        {
+            Regex rule;
+            try { rule = SshCommandRules.Compile(allow[i]); }
+            catch (ArgumentException) { errors.Add($"allow[{i}]: not a valid pattern for the non-backtracking engine (no lookaround or backreferences), at most {SshCommandRules.MaxPatternLength} characters"); continue; }
+            foreach (var p in SshCommandRules.RiskyMatches(rule)) risky.Add(p);
+        }
+        for (var i = 0; i < deny.Count; i++)
+        {
+            try { SshCommandRules.Compile(deny[i]); }
+            catch (ArgumentException) { errors.Add($"deny[{i}]: not a valid pattern for the non-backtracking engine (no lookaround or backreferences), at most {SshCommandRules.MaxPatternLength} characters"); }
+        }
+        // A rule that also lets through a program able to run anything is shown to the administrator, who must say they understand.
+        if (risky.Count > 0 && !c.AcknowledgeRisky)
+            errors.Add("allow: these rules also permit programs that can run other programs, so they allow anything: " + string.Join(", ", risky.Take(12)) + (risky.Count > 12 ? ", ..." : "") + ". Narrow the rules, or set acknowledgeRisky to accept this.");
+        if (errors.Count > 0) throw new ConnectionConfigException(errors);
+
+        return JsonSerializer.SerializeToElement(new
+        {
+            address = ip!.ToString(), port = c.Port, username = c.Username, fingerprint = c.Fingerprint, authentication = c.Authentication, mode = c.Mode,
+            allow, deny, acknowledgeRisky = c.AcknowledgeRisky, timeoutSeconds = c.TimeoutSeconds, maxOutputBytes = c.MaxOutputBytes, helper = c.Helper,
+        });
+    }
+
+    private static string Printable(string text, int max)
+    {
+        var clean = TextSanitizer.Clean(text, max);
+        return clean;
+    }
+
+    /// <summary>The exact text that would run, and the judgement of the rules about it. Never runs anything.</summary>
+    public RuleCheck Check(string operation, JsonElement args, ConnectorContext ctx)
+    {
+        if (operation != "exec") throw ToolException.Invalid("operation");
+        var a = StrictJson.Read<ExecArgs>(args);
+        if ((a.Argv is null) == (a.Shell is null)) throw ToolException.Invalid("argv");
+        if (a.TimeoutSeconds is < 1 or > 600) throw ToolException.Invalid("timeoutSeconds");
+        var c = Read(ctx.Config);
+
+        var raw = a.Shell is not null;
+        var text = raw ? SshCommandRules.RenderRaw(a.Shell!) : SshCommandRules.Render(a.Argv!);
+        var strict = c.Mode == "strict";
+        var summary = $"run on {ctx.Connection.Name}: {Printable(text, 500)}" + (raw ? "  (raw shell)" : "") + (strict ? "  (strict)" : "");
+
+        // Deny rules come first and nothing overrides them. A deny rule that cannot finish in time counts as a match.
+        // For raw shell text a deny rule is searched for anywhere in it; for an argv command it must match the whole rendered string.
+        foreach (var d in c.Deny ?? [])
+            if (SshCommandRules.Matches(raw ? SshCommandRules.CompileSearch(d) : SshCommandRules.Compile(d), text, failureCountsAsMatch: true)) return RuleCheck.Blocked(summary, "matches a deny rule");
+        // Strict mode has no shell on the host, so there is nothing for raw shell text to run in, and a program is always named by its full path.
+        if (strict && raw) return RuleCheck.Blocked(summary, "raw shell is not available in strict mode");
+        if (strict && !a.Argv![0].StartsWith("/", StringComparison.Ordinal)) return RuleCheck.Blocked(summary, "strict mode needs the full path of the program");
+        if (raw && !ctx.RawShell) return RuleCheck.Blocked(summary, "raw shell is not granted");
+        foreach (var r in c.Allow ?? [])
+            if (!raw && SshCommandRules.Matches(SshCommandRules.Compile(r), text, failureCountsAsMatch: false)) return RuleCheck.Listed(summary);
+        return RuleCheck.Unlisted(summary, raw ? "raw shell is not on the allow list" : "not on the allow list");
+    }
+
+    public async Task<object> ExecuteAsync(string operation, JsonElement args, ConnectorContext ctx, CancellationToken ct)
+    {
+        var a = StrictJson.Read<ExecArgs>(args);
+        var c = Read(ctx.Config);
+        // Rendered again here, from the same arguments, so what runs is what was checked.
+        var endpoint = new SshEndpoint(IPAddress.Parse(c.Address), c.Port, c.Username, c.Fingerprint, c.Authentication);
+        var timeout = TimeSpan.FromSeconds(Math.Min(a.TimeoutSeconds ?? c.TimeoutSeconds, 600));
+        if (c.Mode == "strict") return await ExecuteStrictAsync(a, c, endpoint, timeout, ctx, ct).ConfigureAwait(false);
+        var text = a.Shell is not null ? SshCommandRules.RenderRaw(a.Shell) : SshCommandRules.Render(a.Argv ?? throw ToolException.Invalid("argv"));
+        var result = await runner.RunAsync(endpoint, ctx.Secret ?? throw new ToolException(ErrorCodes.CredentialUnavailable), text, timeout, c.MaxOutputBytes, ct).ConfigureAwait(false);
+        var (so, cutOut) = ApiClient.Fit(result.Stdout); var (se, cutErr) = ApiClient.Fit(result.Stderr); return new { exitStatus = result.ExitStatus, stdout = so, stderr = se, truncated = result.Truncated || cutOut || cutErr };
+    }
+
+    private sealed record HelperAnswer(int V, string Helper, int? Status = null, int? Signal = null, string? Stdout = null, string? Stderr = null, bool Truncated = false, bool TimedOut = false, string? Error = null);
+
+    /// <summary>The request the helper on the host receives: one base64 word of JSON, so the host never has to interpret agent text.</summary>
+    internal static string HelperWord(IReadOnlyList<string> argv, int timeoutSeconds, int maxBytes)
+    {
+        var json = JsonSerializer.SerializeToUtf8Bytes(new { v = 1, argv, timeoutSeconds, maxBytes });
+        return Convert.ToBase64String(json);
+    }
+
+    /// <summary>The one shape the helper's forced-command check accepts: both words always single-quoted. The word is base64 and the path was validated, so neither can contain a quote.</summary>
+    internal static string HelperCommand(string helper, string word) => $"'{helper}' '{word}'";
+
+    private async Task<object> ExecuteStrictAsync(ExecArgs a, Config c, SshEndpoint endpoint, TimeSpan timeout, ConnectorContext ctx, CancellationToken ct)
+    {
+        if (a.Shell is not null) throw ToolException.Invalid("shell");
+        var argv = a.Argv ?? throw ToolException.Invalid("argv");
+        if (argv.Count == 0 || !argv[0].StartsWith("/", StringComparison.Ordinal)) throw ToolException.Invalid("argv");
+        foreach (var w in argv) if (w is null || w.Contains('\0', StringComparison.Ordinal)) throw ToolException.Invalid("argv");
+        // The helper runs for the same time the broker waits, less a little, so that its own kill is what ends a runaway program.
+        var seconds = (int)Math.Max(1, Math.Min(600, timeout.TotalSeconds - 1));
+        var word = HelperWord(argv, seconds, c.MaxOutputBytes);
+        if (word.Length > MaxRequestWord) throw ToolException.Invalid("argv");
+        var text = HelperCommand(c.Helper, word);
+        var r = await runner.RunAsync(endpoint, ctx.Secret ?? throw new ToolException(ErrorCodes.CredentialUnavailable), text, timeout + TimeSpan.FromSeconds(5), c.MaxOutputBytes + 4096, ct).ConfigureAwait(false);
+        var h = ParseHelper(r);
+        if (h.TimedOut) throw new ToolException(ErrorCodes.Timeout);
+        var (so, cutOut) = ApiClient.Fit(h.Stdout ?? ""); var (se, cutErr) = ApiClient.Fit(h.Stderr ?? "");
+        // A signal is reported as 128 plus its number, as a shell would.
+        var status = h.Status ?? (h.Signal is int s ? 128 + s : -1);
+        return new { exitStatus = status, stdout = so, stderr = se, truncated = h.Truncated || cutOut || cutErr };
+    }
+
+    /// <summary>Reads the helper's one JSON answer strictly. Anything else, including a missing helper, is refused without echoing it.</summary>
+    private static HelperAnswer ParseHelper(SshCommandResult r)
+    {
+        if (r.Truncated) throw new ToolException(ErrorCodes.ResponseRejected);
+        // The shell answers 126 or 127 when the named program cannot be run, and prints nothing on stdout.
+        if (r.ExitStatus is 126 or 127 && string.IsNullOrWhiteSpace(r.Stdout)) throw new ToolException(ErrorCodes.PreconditionFailed, "helper");
+        HelperAnswer? h;
+        try { h = JsonSerializer.Deserialize<HelperAnswer>(r.Stdout, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow }); }
+        catch (Exception e) when (e is JsonException or ArgumentException or NotSupportedException) { throw new ToolException(ErrorCodes.ResponseRejected); }
+        if (h is null || h.V != 1 || h.Helper is not { Length: > 0 and <= 32 }) throw new ToolException(ErrorCodes.ResponseRejected);
+        if (h.Error is not null) throw ToolException.Invalid("argv");
+        if ((h.Status is null) == (h.Signal is null)) throw new ToolException(ErrorCodes.ResponseRejected);
+        return h;
+    }
+
+    /// <summary>Connects with the pinned key and credential, then proves that a word full of shell characters comes back unchanged.</summary>
+    public async Task<object> TestAsync(ConnectorContext ctx, CancellationToken ct)
+    {
+        var c = Read(ctx.Config);
+        var endpoint = new SshEndpoint(IPAddress.Parse(c.Address), c.Port, c.Username, c.Fingerprint, c.Authentication);
+        string[] probeWord = ["a b'c\"d$HOME`id`;|&*?\\(){}<>!#~ é "];
+        try
+        {
+            if (c.Mode == "strict") return await TestStrictAsync(c, endpoint, probeWord[0], ctx, ct).ConfigureAwait(false);
+            var text = SshCommandRules.Render(["printf", "%s", probeWord[0]]);
+            var r = await runner.RunAsync(endpoint, ctx.Secret ?? throw new ToolException(ErrorCodes.CredentialUnavailable), text, TimeSpan.FromSeconds(15), 4096, ct).ConfigureAwait(false);
+            var quoting = r.ExitStatus == 0 && r.Stdout == probeWord[0];
+            return new
+            {
+                ok = quoting, reachable = true, hostKey = "verified", authenticated = true, quoting = quoting ? "exact" : "failed",
+                reason = quoting ? null : "the login shell did not return a test word unchanged, so quoting cannot be relied on (a non-POSIX shell such as fish or csh?). Do not switch this connection on.",
+            };
+        }
+        catch (ToolException e) when (e.Code is ErrorCodes.TrustFailure or ErrorCodes.CredentialUnavailable or ErrorCodes.TargetUnavailable or ErrorCodes.Timeout)
+        {
+            return new { ok = false, reachable = e.Code != ErrorCodes.TargetUnavailable, hostKey = e.Code == ErrorCodes.TrustFailure ? "failed" : "unknown", authenticated = e.Code == ErrorCodes.CredentialUnavailable ? (bool?)false : null, quoting = "unknown", reason = e.Code };
+        }
+    }
+
+    private async Task<object> TestStrictAsync(Config c, SshEndpoint endpoint, string probe, ConnectorContext ctx, CancellationToken ct)
+    {
+        try
+        {
+            var text = HelperCommand(c.Helper, HelperWord(["/usr/bin/printf", "%s", probe], 10, 4096));
+            var r = await runner.RunAsync(endpoint, ctx.Secret ?? throw new ToolException(ErrorCodes.CredentialUnavailable), text, TimeSpan.FromSeconds(15), 16384, ct).ConfigureAwait(false);
+            var h = ParseHelper(r);
+            var exact = h.Status == 0 && h.Stdout == probe;
+            return new
+            {
+                ok = exact, reachable = true, hostKey = "verified", authenticated = true, quoting = exact ? "exact" : "failed", helper = h.Helper,
+                reason = exact ? null : "the helper ran but /usr/bin/printf did not return a test word unchanged (is printf at that path?)",
+            };
+        }
+        catch (ToolException e) when (e.Code is ErrorCodes.TrustFailure or ErrorCodes.CredentialUnavailable or ErrorCodes.TargetUnavailable or ErrorCodes.Timeout or ErrorCodes.PreconditionFailed or ErrorCodes.ResponseRejected)
+        {
+            return new { ok = false, reachable = e.Code != ErrorCodes.TargetUnavailable, hostKey = e.Code == ErrorCodes.TrustFailure ? "failed" : "unknown", authenticated = e.Code == ErrorCodes.CredentialUnavailable ? (bool?)false : null, quoting = "unknown", helper = (string?)null,
+                reason = e.Code == ErrorCodes.PreconditionFailed ? "the helper was not found or could not run at " + c.Helper + ". Install it as described in docs/TARGET_HELPER.md." : e.Code };
+        }
+    }
+
+    /// <summary>Adds this exact command, escaped so that it matches only itself.</summary>
+    public JsonElement Remember(JsonElement config, string operation, JsonElement args)
+    {
+        var a = StrictJson.Read<ExecArgs>(args);
+        if (a.Shell is not null) throw ToolException.Invalid("scope");
+        var c = Read(config);
+        var exact = Regex.Escape(SshCommandRules.Render(a.Argv ?? throw ToolException.Invalid("argv")));
+        var list = (c.Allow ?? []).Append(exact).Distinct().ToList();
+        try
+        {
+            // The acknowledgement is not touched: remembering a command that can run other programs is refused, not waved through.
+            return NormalizeConfig(JsonSerializer.SerializeToElement(new
+            {
+                address = c.Address, port = c.Port, username = c.Username, fingerprint = c.Fingerprint, authentication = c.Authentication, mode = c.Mode,
+                allow = list, deny = c.Deny ?? [], acknowledgeRisky = c.AcknowledgeRisky, timeoutSeconds = c.TimeoutSeconds, maxOutputBytes = c.MaxOutputBytes, helper = c.Helper,
+            }));
+        }
+        catch (ConnectionConfigException) { throw ToolException.Invalid("scope"); }
+    }
+
+    public object DescribeForAgent(JsonElement config)
+    {
+        var c = Read(config);
+        return new
+        {
+            howToSend = c.Mode == "strict"
+                ? "Send argv: the full path of the program first, then each argument as a separate word. No shell is involved, so pipes, redirection, globs and substitution do not exist."
+                : "Send argv: the program and each argument as separate words. Words are quoted exactly, so pipes, redirection, globs and substitution do not work.",
+            mode = c.Mode,
+            allowed = c.Allow ?? [], denied = c.Deny ?? [],
+            note = "A command that matches an allowed pattern runs at once. One that matches nothing needs a human approval. A denied command is always refused.",
+        };
+    }
+}

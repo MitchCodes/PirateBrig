@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "trustProfiles": [
+    { "id": "example-host-pin", "kind": "ssh-host-key", "fingerprints": [ "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" ] }
+  ],
+  "resources": [
+    {
+      "id": "lab-linux-01",
+      "displayName": "Example Linux host",
+      "kind": "linux",
+      "enabled": false,
+      "criticality": "normal",
+      "environment": "lab",
+      "tags": [ "docker" ],
+      "endpoints": [
+        { "id": "lab-linux-01-ssh", "protocol": "ssh", "hostname": "host.example.invalid", "approvedAddresses": [ "192.0.2.10" ], "port": 22, "providerId": "ssh-linux", "trustProfileId": "example-host-pin" }
+      ],
+      "credentialBindings": [ { "endpointId": "lab-linux-01-ssh", "purpose": "observe", "credentialRef": "cred-example-observe" } ],
+      "services": [ { "id": "s_web", "name": "web", "unit": "nginx.service" } ],
+      "requestedCapabilities": [ "system.metrics", "systemd.services", "docker.observe", "connectivity" ]
+    }
+  ]
+}

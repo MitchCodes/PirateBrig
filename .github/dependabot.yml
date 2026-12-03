@@ -1,0 +1,26 @@
+version: 2
+updates:
+  # Package versions are pinned centrally in Directory.Packages.props, with packages.lock.json files beside each project.
+  # A version update changes both, and the Linux harness and Docker jobs restore from those lock files.
+  - package-ecosystem: nuget
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      microsoft-extensions:
+        patterns: ["Microsoft.Extensions.*", "Microsoft.AspNetCore.*"]
+
+  - package-ecosystem: npm
+    directory: /src/PirateBrig.Portal/ui
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+
+  # The Dockerfile names its base images in ARG defaults, which Dependabot does not read. Update them by hand when a new
+  # .NET or Node patch release is out (see CONTRIBUTING.md).

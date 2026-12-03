@@ -1,0 +1,173 @@
+#!/usr/bin/python3 -I
+# piratebrig-exec: the target-side helper for PirateBrig SSH connections in strict mode.
+#
+# Installed by a human administrator after review (see docs/TARGET_HELPER.md). The broker never installs it.
+# It runs one program with the arguments it is given, and nothing else. There is no shell anywhere on the path:
+# the program is started with execve semantics from an argument list, so pipes, redirection, globbing, substitution
+# and the login shell's start-up files (~/.bashrc and the like) cannot play any part.
+#
+# Two ways to start it. Both carry the request as ONE base64 word, which is the only thing that varies:
+#
+#   1. As the forced command of a dedicated key (recommended; the key then can do nothing else):
+#        command="/usr/local/sbin/piratebrig-exec",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty,no-user-rc ssh-ed25519 AAAA...
+#      sshd puts what the client asked for in SSH_ORIGINAL_COMMAND. It must be exactly:  '<path of this helper>' '<base64>'
+#      Anything else is refused. The text is matched against that one shape, never interpreted.
+#   2. Directly, with the base64 word as its only argument:  piratebrig-exec <base64>
+#
+# The request is JSON: {"v": 1, "argv": ["/usr/bin/id", "-un"], "timeoutSeconds": 30, "maxBytes": 262144}
+#   * argv[0] must be an absolute path to an executable regular file. No PATH search is ever made.
+#   * The program gets no standard input (it reads end-of-file), a minimal fixed environment, and "/" as its working directory.
+#   * It runs in its own process group; on timeout the whole group is killed.
+#   * Standard output and standard error are each cut at maxBytes // 12 bytes, so that the JSON answer, even with every byte escaped, fits in maxBytes.
+#
+# The answer is one JSON object on stdout, ASCII only:
+#   {"v": 1, "helper": "1.0.0", "status": 0, "signal": null, "stdout": "...", "stderr": "...", "truncated": false, "timedOut": false}
+# or, for a request this helper will not run:
+#   {"v": 1, "helper": "1.0.0", "error": "bad_request"}      (exit code 2)
+#
+# This helper does not decide what may run: the broker does, from its allow and deny rules, before it sends anything. What it adds
+# is that what the broker approved is exactly what executes, with no shell to reinterpret it. It does not make a program that runs
+# other programs (sh, env, xargs, find -exec, sudo, interpreters, editors) safe. Run it as an unprivileged account.
+
+import base64
+import json
+import os
+import re
+import selectors
+import signal
+import subprocess
+import sys
+import time
+
+VERSION = "1.0.0"
+MAX_REQUEST = 200_000
+MAX_ARGS = 64
+MAX_WORD = 4096
+MAX_TIMEOUT = 600
+MIN_OUTPUT = 4096
+MAX_OUTPUT = 4 * 1024 * 1024
+FORCED = re.compile(r"^'(/[A-Za-z0-9_./-]{1,200})' '([A-Za-z0-9+/=]{1,%d})'$" % MAX_REQUEST)
+ENVIRONMENT = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "HOME": "/", "SHELL": "/usr/sbin/nologin"}
+
+
+def answer(obj, code=0):
+    obj = dict(obj, v=1, helper=VERSION)
+    sys.stdout.write(json.dumps(obj, ensure_ascii=True, separators=(",", ":")))
+    sys.stdout.flush()
+    sys.exit(code)
+
+
+def refuse():
+    answer({"error": "bad_request"}, 2)
+
+
+def request_word():
+    original = os.environ.get("SSH_ORIGINAL_COMMAND")
+    if len(sys.argv) == 2 and original is None:
+        word = sys.argv[1]
+    elif len(sys.argv) == 1 and original is not None:
+        m = FORCED.match(original)
+        # The path the client named must be this very program: the key is for this helper and for nothing else.
+        if not m or m.group(1) != os.path.abspath(sys.argv[0]):
+            refuse()
+        word = m.group(2)
+    else:
+        refuse()
+    if not re.fullmatch(r"[A-Za-z0-9+/=]{1,%d}" % MAX_REQUEST, word):
+        refuse()
+    return word
+
+
+def parse(word):
+    try:
+        data = json.loads(base64.b64decode(word, validate=True).decode("utf-8", "strict"))
+    except Exception:
+        refuse()
+    if not isinstance(data, dict) or set(data) - {"v", "argv", "timeoutSeconds", "maxBytes"} or data.get("v") != 1:
+        refuse()
+    argv = data.get("argv")
+    timeout = data.get("timeoutSeconds")
+    max_bytes = data.get("maxBytes")
+    if not isinstance(argv, list) or not 1 <= len(argv) <= MAX_ARGS:
+        refuse()
+    for w in argv:
+        if not isinstance(w, str) or len(w) > MAX_WORD or "\x00" in w:
+            refuse()
+    if not argv[0].startswith("/") or "\x00" in argv[0] or not argv[0]:
+        refuse()
+    if type(timeout) is not int or not 1 <= timeout <= MAX_TIMEOUT:
+        refuse()
+    if type(max_bytes) is not int or not MIN_OUTPUT <= max_bytes <= MAX_OUTPUT:
+        refuse()
+    return argv, timeout, max_bytes
+
+
+def main():
+    argv, timeout, max_bytes = parse(request_word())
+    program = argv[0]
+    if not os.path.isfile(program) or not os.access(program, os.X_OK):
+        answer({"status": 127, "signal": None, "stdout": "", "stderr": "", "truncated": False, "timedOut": False})
+    cap = max(256, max_bytes // 12)
+    try:
+        proc = subprocess.Popen(argv, shell=False, executable=program, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                cwd="/", env=ENVIRONMENT, close_fds=True, start_new_session=True)
+    except OSError:
+        answer({"status": 126, "signal": None, "stdout": "", "stderr": "", "truncated": False, "timedOut": False})
+
+    out = {proc.stdout: bytearray(), proc.stderr: bytearray()}
+    truncated = False
+    timed_out = False
+    deadline = time.monotonic() + timeout
+    selector = selectors.DefaultSelector()
+    for stream in out:
+        selector.register(stream, selectors.EVENT_READ)
+
+    def kill():
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+    while selector.get_map():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            timed_out = True
+            kill()
+            break
+        for key, _ in selector.select(min(remaining, 0.5)):
+            chunk = os.read(key.fd, 65536)
+            if not chunk:
+                selector.unregister(key.fileobj)
+                continue
+            buf = out[key.fileobj]
+            room = cap - len(buf)
+            if room > 0:
+                buf.extend(chunk[:room])
+            if len(chunk) > room:
+                truncated = True
+                if room <= 0:
+                    # Output beyond the limit is discarded; a program that keeps writing is stopped, not waited for.
+                    kill()
+    try:
+        # A program that closed both output streams may still be running; it gets the rest of its time and no more.
+        proc.wait(timeout=max(0.1, deadline - time.monotonic()) if not timed_out else 5)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        kill()
+        proc.wait()
+    status = proc.returncode
+    sig = None
+    if status is not None and status < 0:
+        sig, status = -status, None
+    answer({
+        "status": status,
+        "signal": sig,
+        "stdout": bytes(out[proc.stdout]).decode("utf-8", "replace"),
+        "stderr": bytes(out[proc.stderr]).decode("utf-8", "replace"),
+        "truncated": truncated,
+        "timedOut": timed_out,
+    })
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,18 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/PirateBrig.AppHost/PirateBrig.AppHost.csproj" />
+    <Project Path="src/PirateBrig.Broker/PirateBrig.Broker.csproj" />
+    <Project Path="src/PirateBrig.Cli/PirateBrig.Cli.csproj" />
+    <Project Path="src/PirateBrig.Core/PirateBrig.Core.csproj" />
+    <Project Path="src/PirateBrig.Gateway/PirateBrig.Gateway.csproj" />
+    <Project Path="src/PirateBrig.Mcp/PirateBrig.Mcp.csproj" />
+    <Project Path="src/PirateBrig.McpBridge/PirateBrig.McpBridge.csproj" />
+    <Project Path="src/PirateBrig.Portal/PirateBrig.Portal.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/PirateBrig.IntegrationTests/PirateBrig.IntegrationTests.csproj" />
+    <Project Path="tests/PirateBrig.LinuxHarness/PirateBrig.LinuxHarness.csproj" />
+    <Project Path="tests/PirateBrig.SecurityTests/PirateBrig.SecurityTests.csproj" />
+    <Project Path="tests/PirateBrig.UnitTests/PirateBrig.UnitTests.csproj" />
+  </Folder>
+</Solution>

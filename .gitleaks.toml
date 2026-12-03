@@ -1,0 +1,21 @@
+# Secret scan settings (run by the "secrets" job in .github/workflows/ci.yml).
+#
+# The project's tests use synthetic credentials on purpose: the redaction tests need strings that look like keys, and the
+# portal and broker tests need passwords and tokens. These paths hold only such made-up values (a fake AWS-style id, a
+# truncated fake private key, "synthetic-test-passphrase-..." and "pbt_0123456789ab_TTT..."). Anything that looks real
+# anywhere else, or in a new kind of file, still fails the scan. Never put a real credential in these files.
+title = "PirateBrig"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "synthetic credentials in test code and test data"
+paths = [
+  '''(^|/)tests/.*\.(cs|ts|tsx|json|sh)$''',
+  '''(^|/)src/PirateBrig\.Portal/ui/src/.*\.test\.(ts|tsx)$''',
+]
+
+[[allowlists]]
+description = "example request and idempotency keys in the tool catalogue"
+paths = ['''(^|/)docs/MCP_TOOL_CATALOG\.md$''']

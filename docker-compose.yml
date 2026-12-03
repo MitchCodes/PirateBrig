@@ -1,0 +1,60 @@
+# PirateBrig in one container. See docs/DOCKER.md before changing anything marked "security".
+#
+#   docker compose up -d --build        build and start (or: PIRATEBRIG_IMAGE=<namespace>/<image>:<tag> docker compose up -d)
+#   docker exec -it piratebrig piratebrig-admin password init       set the administrator password (you, not an agent)
+#   then open http://127.0.0.1:5174/
+#
+# Settings go in a .env file beside this one (see docs/DOCKER.md). The programs read none of them: the start script turns them into files.
+name: piratebrig
+
+services:
+  piratebrig:
+    image: ${PIRATEBRIG_IMAGE:-piratebrig:local}
+    build:
+      context: .
+    container_name: piratebrig
+    restart: unless-stopped
+    stop_grace_period: 40s
+    environment:
+      PIRATEBRIG_PORTAL_PORT: ${PIRATEBRIG_PORTAL_PORT:-5174}
+      PIRATEBRIG_GATEWAY: ${PIRATEBRIG_GATEWAY:-on}
+      PIRATEBRIG_GATEWAY_PORT: ${PIRATEBRIG_GATEWAY_PORT:-8443}
+      # The names or addresses clients type to reach the gateway (no port). It answers to nothing else.
+      PIRATEBRIG_ALLOWED_HOSTS: ${PIRATEBRIG_ALLOWED_HOSTS:-localhost,127.0.0.1}
+    ports:
+      # security: the portal is plain HTTP behind a password. It is published on this machine's loopback only, with the
+      # same port number inside and out. Do not change 127.0.0.1 here; from another machine use an SSH tunnel.
+      - "127.0.0.1:${PIRATEBRIG_PORTAL_PORT:-5174}:${PIRATEBRIG_PORTAL_PORT:-5174}"
+      # The gateway is HTTPS with a token. It is on this machine only until you set PIRATEBRIG_GATEWAY_BIND (for example 0.0.0.0).
+      - "${PIRATEBRIG_GATEWAY_BIND:-127.0.0.1}:${PIRATEBRIG_GATEWAY_PORT:-8443}:${PIRATEBRIG_GATEWAY_PORT:-8443}"
+    volumes:
+      - pb-data:/var/lib/piratebrig/data
+      - pb-keys:/var/lib/piratebrig/keys
+      - pb-certs:/etc/piratebrig-gateway
+      - pb-agents:/var/lib/piratebrig-agents
+    # security: never mount the Docker socket here, and never add privileged: true.
+    read_only: true
+    tmpfs:
+      - /run
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # Only what the start script needs while it is root: set owners and modes (FSETID keeps the agents folder's group bit), start programs
+    # under their own accounts, stop them.
+    cap_add:
+      - CHOWN
+      - FOWNER
+      - FSETID
+      - DAC_READ_SEARCH
+      - KILL
+      - SETUID
+      - SETGID
+      - SETPCAP
+
+volumes:
+  pb-data:
+  pb-keys:
+  pb-certs:
+  pb-agents:

@@ -1,0 +1,16 @@
+# Codex CLI: local program. Replace the path and the agent name.
+[mcp_servers.piratebrig]
+command = "<path to piratebrig-mcp>"
+args = ["--agent", "my-agent"]
+startup_timeout_sec = 20
+tool_timeout_sec = 130
+
+# The same agent through a container (see docs/DOCKER.md). Use -i and never -t.
+# [mcp_servers.piratebrig]
+# command = "docker"
+# args = ["exec", "-i", "-u", "10004", "piratebrig", "/opt/piratebrig/mcp/piratebrig-mcp", "--agent", "my-agent"]
+
+# Over the HTTPS gateway. Export PIRATEBRIG_TOKEN in the shell that starts Codex.
+# [mcp_servers.piratebrig]
+# url = "https://piratebrig.example.test:8443/mcp"
+# bearer_token_env_var = "PIRATEBRIG_TOKEN"

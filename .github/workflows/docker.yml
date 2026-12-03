@@ -1,0 +1,131 @@
+name: Docker image
+
+# Builds the image on every pull request and push to main, scans it, and publishes it to Docker Hub only from main and from
+# version tags in this repository, and only when the repository variables and secret below are set. Nothing about the account or
+# the image name is written in this file.
+#
+#   Repository variables:  DOCKERHUB_NAMESPACE (the account or organisation), DOCKERHUB_IMAGE (the repository name),
+#                          DOCKERHUB_USERNAME (the account that logs in)
+#   Repository secret:     DOCKERHUB_TOKEN (a Docker Hub access token with read and write scope; not your password)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*.*.*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Trivy 0.69.3, by digest. The scanner is run from its image rather than from a third-party action.
+  TRIVY_IMAGE: ghcr.io/aquasecurity/trivy@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c
+
+jobs:
+  image:
+    name: Build, scan and publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Decide whether to publish
+        id: plan
+        env:
+          NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
+          IMAGE_NAME: ${{ vars.DOCKERHUB_IMAGE }}
+          USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          HAS_TOKEN: ${{ secrets.DOCKERHUB_TOKEN != '' }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+        run: |
+          publish=no
+          reason=""
+          if [ "$EVENT" = pull_request ]; then reason="pull requests build and scan only"
+          elif [ -z "$NAMESPACE" ] || [ -z "$IMAGE_NAME" ] || [ -z "$USERNAME" ] || [ "$HAS_TOKEN" != true ]; then
+            reason="the variables DOCKERHUB_NAMESPACE, DOCKERHUB_IMAGE and DOCKERHUB_USERNAME and the secret DOCKERHUB_TOKEN are not all set"
+          elif [ "$REF" != refs/heads/main ] && [[ "$REF" != refs/tags/v* ]]; then reason="only main and version tags publish"
+          else publish=yes
+          fi
+          if [ "$publish" = yes ]; then
+            echo "image=$NAMESPACE/$IMAGE_NAME" >> "$GITHUB_OUTPUT"
+          else
+            echo "image=local/piratebrig" >> "$GITHUB_OUTPUT"
+            echo "Not publishing: $reason." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Image name and tags
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ steps.plan.outputs.image }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=edge,branch=main
+            type=ref,event=pr
+
+      - name: Build for scanning
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: piratebrig:scan
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            REVISION=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Scan for fixable critical vulnerabilities
+        run: |
+          docker save piratebrig:scan -o "$RUNNER_TEMP/image.tar"
+          # Fails on a critical finding that has a fix. Findings with no fix yet are reported in the log but do not block a release;
+          # a base-image rebuild picks the fix up when it exists.
+          docker run --rm -v "$RUNNER_TEMP:/work:ro" "$TRIVY_IMAGE" image --input /work/image.tar \
+            --severity CRITICAL --ignore-unfixed --exit-code 1 --no-progress
+
+      - name: Log in to Docker Hub
+        if: steps.plan.outputs.publish == 'yes'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and publish
+        if: steps.plan.outputs.publish == 'yes'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            REVISION=${{ github.sha }}
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha
+
+      - name: Summary
+        if: always()
+        env:
+          PUBLISHED: ${{ steps.plan.outputs.publish }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          if [ "$PUBLISHED" = yes ]; then
+            { echo "### Published"; echo; echo '```'; echo "$TAGS"; echo '```'; echo; echo "Platform: linux/amd64 only. arm64 has not been built or run."; } >> "$GITHUB_STEP_SUMMARY"
+          fi

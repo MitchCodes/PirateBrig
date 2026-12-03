@@ -1,0 +1,26 @@
+# Keep the build context small and keep local state out of the image.
+**/bin/
+**/obj/
+**/node_modules/
+src/PirateBrig.Portal/wwwroot/
+.git/
+.github/
+.vs/
+.vscode/
+.idea/
+**/*.user
+TestResults/
+tests/
+docs/
+target/
+scripts/
+config/
+*.md
+Dockerfile
+docker-compose*.yml
+.env
+.env.*
+**/*.token
+**/*.pem
+**/*.key
+**/*.pfx

@@ -1,0 +1,45 @@
+[Unit]
+Description=PirateBrig portal (administration web site, this machine only)
+After=piratebrig-broker.service
+Wants=piratebrig-broker.service
+
+[Service]
+Type=exec
+User=piratebrig-portal
+Group=piratebrig-portal
+ExecStart=/opt/piratebrig/portal/piratebrig-portal --no-browser
+WorkingDirectory=/opt/piratebrig/portal
+Restart=on-failure
+# No debugger or profiler attach channel. This is runtime behaviour, not broker configuration.
+Environment=DOTNET_EnableDiagnostics=0
+RestartSec=5
+UMask=0077
+
+# The portal stores nothing. It listens on 127.0.0.1 only; reach it with an SSH port-forward.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# A refused call returns an error instead of killing the process, so an unexpected runtime call degrades, not crashes.
+SystemCallErrorNumber=EPERM
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

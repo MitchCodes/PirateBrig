@@ -1,0 +1,15 @@
+{
+  "Broker": {
+    "DataDirectory": "/var/lib/piratebrig/data",
+    "SocketDirectory": "/run/piratebrig",
+    "KeyFile": "/var/lib/piratebrig/keys/credential.key",
+    "AgentPipeName": "piratebrig-agent",
+    "AdminPipeName": "piratebrig-admin",
+    "GatewayPipeName": "piratebrig-gateway",
+    "AgentIdentities": ["uid:10004"],
+    "AdminIdentities": ["uid:10002", "uid:10005"],
+    "GatewayIdentities": ["uid:10003"],
+    "SingleAccountMode": false,
+    "EnableFixtureProvider": false
+  }
+}

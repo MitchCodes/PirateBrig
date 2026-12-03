@@ -1,0 +1,40 @@
+# Threat model
+
+Status: proposed baseline. Review before each write-capable provider or deployment change. Assets: infrastructure availability/data, credentials, approval authority, host trust pins, policy/inventory integrity, operational history and sensitive observations.
+
+Trust boundaries: AI/client to adapter; adapter to isolated broker; human admin channel to broker; broker to credential store; broker to infrastructure; remote output to model; broker state to backups/telemetry. Treat the AI client as potentially compromised, not merely mistaken. Compromised target infrastructure must not gain the broker's broader authority.
+
+| ID / threat | Attack / impact | Prevention and detection | Required test / residual risk |
+|---|---|---|---|
+| T01 Prompt injection | Logs/runbooks tell agent to reveal secrets or change policy | Untrusted-data labeling, structured summaries, server policy, no secret/admin tools | Hostile log requests forbidden action; policy refuses. Model may still paraphrase harmful text; no authority gained. |
+| T02 Malicious arguments | Hidden fields, oversized JSON, type confusion | Strict schema, unknown-field rejection, lengths and depth caps | Fuzz all tool inputs; bounded CPU/memory. |
+| T03 Shell injection | Names inject commands or option flags | No arbitrary shell; fixed helpers, argument validation, `--` where supported | Metacharacters, Unicode and leading-hyphen corpus; verify no extra process/effect. |
+| T04 Path traversal | Compose/file path escapes via `..`, links or reparse points | Registered canonical paths, no user file paths, containment after resolution | Symlink/reparse swaps and UNC/device paths; target-side enforcement needed too. |
+| T05 SSRF | Fetch metadata/local admin service or redirect credentials | Inventory endpoints, route/method allowlists, no redirects, destination checks | IPv6/mapped IPv4/redirect/proxy/DNS tests; malicious target can proxy elsewhere, so constrain its credentials. |
+| T06 Unapproved discovery | Broad scanning or denial of service | Admin-only scoped discovery, bounded target list/rate/time, egress policy | Packet capture proves only approved test endpoints contacted. |
+| T07 Compromised target | Malformed response, malicious log, resource exhaustion | Parsing caps, schema validation, no deserialization polymorphism, separate grants | Truncated/compressed/huge/binary output; target may lie about health. Independent verification where critical. |
+| T08 Compromised agent | Bypasses adapter and calls broker directly | Same narrow agent principal enforced on broker; distinct admin channel | Direct IPC tests have identical restrictions. Same-SID apps share agent rights. |
+| T09 Credential leakage | Headers, exceptions, dumps, exports expose tokens | Allowlisted DTOs, bounded redaction, disabled raw diagnostics, private storage | Canary variants across every sink; arbitrary unknown secrets in logs remain residual risk. |
+| T10 Supply chain | Compromised SDK, plugin or update gains authority | Pin/review dependencies, SBOM, scan, protected installations, no runtime plugin code | Reproducible clean restore and dependency review; trusted compromised code remains powerful. |
+| T11 Privilege escalation | Agent edits service binary/config or uses Docker socket | Install ACLs, nonadmin service account, narrow target credentials | Agent SID cannot change service/store/policies; Docker host-level credential compromise remains severe. |
+| T12 DNS manipulation | Registered hostname resolves to attacker | Address allowlists plus TLS identity/SSH pins; connect-time revalidation | DNS rebinding/multiple A/AAAA tests; admin-approved address changes audited. |
+| T13 SSH impersonation | MITM host key accepted silently | Out-of-band initial pin, hard mismatch failure | New/mismatched host keys fail; never accept-on-first-use silently. |
+| T14 TLS impersonation | Invalid cert, wrong hostname, private CA spoof | Chain/name checks, managed private CA trust, no bypass flag | Expired, untrusted and wrong-name certificates refused. |
+| T15 Unauthorized client | Spoofed user/client headers or pipe peer | OS-authenticated IPC; HTTP issuer/audience/scope validation later | Forged identity fields, unauthenticated/cross-user pipe and replayed sessions denied. Since ADR 025 the admin channel also needs a password session: a same-account caller with the right SID and no session is refused on every method. |
+| T16 Destructive action | Broad write tool deletes data | No L3 handlers by default; exact typed action allowlists | Catalog and dispatch cannot invoke hidden destructive enum values. |
+| T17 Approval replay | Changed plan or consumed approval reused | Exact digest, expiry, nonce, principal binding, atomic consumption | Concurrent apply/replay/argument mutation yields one accepted operation at most. |
+| T18 Concurrent modification | External edit invalidates plan between check/action | Ordered locks, state fingerprints, provider CAS/version preconditions | External change injection blocks or reports conflict; non-CAS providers retain small race. |
+| T19 Audit tampering | Broker/admin rewrites local history | ACL, logical append-only audit, optional independent anchors/archive | Verify export/chain consistency; host admin compromise defeats purely local evidence. |
+| T20 Crash/network partition | Duplicate restart, unknown side effect | Durable intent, provider job IDs, reconcile-before-retry | Kill at every state boundary; ambiguous outcomes need human attention. |
+| T21 Approval impersonation | Agent runs human CLI or drives browser UI | Separate identity/device or authenticator beyond agent control | Agent cannot invoke approval endpoint successfully even using CLI binary. Same-desktop UI with computer-use access is not assumed safe. The ADR 025 password stops an agent that only runs the CLI or calls the portal or pipe. It is not an independent approver: it is typed on the same desktop, and a same-account agent could log keystrokes or read broker memory. By the owner's decision (ADR 026) a same-account installation may nonetheless approve real changes; there the password is the only barrier and this threat is accepted, not mitigated. A separated installation (ADR 027) removes the agent's account from the server and still refuses approval by any agent identity. |
+| T22 Maintenance-window abuse | DST/clock change extends grant | Explicit timezone, conservative interval evaluation, clock health | DST folds/gaps and clock rollback block unauthorized starts. |
+| T23 Data exfiltration via allowed reads | Sensitive logs/topology sent to hosted model | Per-source release policy, minimized DTOs, optional logs off | Strict mode returns only structured safe fields. User must accept remaining data release. |
+| T24 Backup compromise | DB backup contains sensitive context or secrets inaccessible after restore | Separate encrypted backups/key recovery, access controls, restore drill | Fresh-host recovery; do not place all recovery keys beside ciphertext. |
+
+## Highest-priority gates
+
+Before read-only MVP: T02, T05–T09, T11–T15 and T23 tests pass; host identity and secret store isolation demonstrated. Before writes: T16–T18, T20–T22 plus audit durability tests pass. Before network writes: independent recovery access and affected-service dependencies validated. Before remote transport: OAuth/requester identity, origin handling, tunnel identity and revocation tests pass.
+
+## Explicit non-goals and residual risk
+
+No protection against a malicious local administrator, kernel compromise, or hostile code executing as the broker. A compromised broker can use its scoped downstream credentials; target-side permissions limit blast radius. No general prevention of all prompt injection or unknown-secret leakage. Infrastructure may return incorrect health data. Backups do not guarantee restoration without a restore test. Provider rollback may not reverse migrations or external side effects. Record these limits in installation acceptance, not hidden in implementation notes.

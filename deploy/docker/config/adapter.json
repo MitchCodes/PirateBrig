@@ -1,0 +1,1 @@
+{ "socketPath": "/run/piratebrig/piratebrig-agent.sock", "expectedBrokerIdentity": "uid:10001" }

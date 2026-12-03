@@ -1,0 +1,44 @@
+[Unit]
+Description=PirateBrig HTTPS gateway (forwards AI client tokens to the broker)
+After=piratebrig-broker.service network-online.target
+Wants=piratebrig-broker.service network-online.target
+
+[Service]
+Type=exec
+User=piratebrig-gateway
+Group=piratebrig-gateway
+ExecStart=/opt/piratebrig/gateway/piratebrig-gateway
+WorkingDirectory=/opt/piratebrig/gateway
+Restart=on-failure
+# No debugger or profiler attach channel. This is runtime behaviour, not broker configuration.
+Environment=DOTNET_EnableDiagnostics=0
+RestartSec=5
+UMask=0077
+
+# The only network-facing process. It holds no credentials and cannot read the broker's store or key.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# A refused call returns an error instead of killing the process, so an unexpected runtime call degrades, not crashes.
+SystemCallErrorNumber=EPERM
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+InaccessiblePaths=/var/lib/piratebrig
+
+[Install]
+WantedBy=multi-user.target

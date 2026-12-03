@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "piratebrig": {
+      "command": "<path to piratebrig-mcp>",
+      "args": ["--agent", "my-agent"]
+    }
+  }
+}

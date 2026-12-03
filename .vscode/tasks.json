@@ -1,0 +1,19 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "build apphost",
+      "type": "process",
+      "command": "dotnet",
+      "args": ["build", "${workspaceFolder}/src/PirateBrig.AppHost", "-c", "Debug"],
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "publish for development",
+      "type": "shell",
+      "command": "powershell",
+      "args": ["-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}/scripts/publish.ps1", "-Root", "${env:LOCALAPPDATA}/PirateBrig/dev"],
+      "problemMatcher": []
+    }
+  ]
+}
