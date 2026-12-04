@@ -74,7 +74,7 @@ claude mcp add piratebrig -- "C:\PirateBrig\mcp\piratebrig-mcp.exe" --agent clau
 codex mcp add piratebrig -- "C:\PirateBrig\mcp\piratebrig-mcp.exe" --agent claude-code
 ```
 
-A new agent sees no tools: tools appear only for operations it has been granted. In the client, ask it to call `connections_list` to check that the path works. An operation set to Ask answers `approval_required`; the agent then calls `approval_wait` while you decide under **Approvals**. A token is never part of a generated snippet. For the gateway it comes from an environment variable, a prompt, or the placeholder you replace.
+A new agent sees no tools: tools appear only for operations it has been granted. In the client, ask it to call `connections_list` to check that the path works. An agent that may run commands on an SSH connection also has `ssh_rules`, which lists the commands that run at once and those that are always refused. An operation set to Ask answers `approval_required`; the agent then calls `approval_wait` while you decide under **Approvals**. A token is never part of a generated snippet. For the gateway it comes from an environment variable, a prompt, or the placeholder you replace.
 
 ## 6. Approving changes
 

@@ -441,6 +441,94 @@ public class SshRuleTests
         Assert.Contains("\"additionalProperties\":false", tool.Replace(" ", ""));
     }
 
+    private static async Task<string[]> ToolNames(TestBroker b)
+    {
+        await using var c = await b.AgentAsync();
+        var list = (await c.SendAsync(IpcMethods.ToolsList, new { }, CancellationToken.None)).Result!.Value.GetProperty("tools").EnumerateArray();
+        return list.Select(t => t.GetProperty("name").GetString()!).ToArray();
+    }
+
+    [Fact]
+    public async Task The_ssh_rules_tool_shows_the_allowed_and_denied_lists_to_an_agent_that_may_run_commands_and_runs_nothing()
+    {
+        var (b, runner) = await ArrangeAsync();
+        await using var _b = b;
+        Assert.DoesNotContain("ssh_rules", await ToolNames(b));
+        Assert.True((await Grant(b)).Ok);
+        Assert.Contains("ssh_rules", await ToolNames(b));
+
+        var r = await b.CallAsync("ssh_rules", "{}");
+        Assert.True(r.Ok, r.Error?.Code);
+        var data = r.Result!.Value.GetProperty("data");
+        var box = data.GetProperty("connections").EnumerateArray().Single();
+        Assert.Equal("box", box.GetProperty("id").GetString());
+        var rules = box.GetProperty("rules");
+        Assert.Equal([Safe], rules.GetProperty("allowed").EnumerateArray().Select(x => x.GetString()));
+        Assert.Contains(@"rm .*", rules.GetProperty("denied").EnumerateArray().Select(x => x.GetString()));
+        Assert.Equal("standard", rules.GetProperty("mode").GetString());
+        Assert.Equal("allow", box.GetProperty("yourAccess").GetProperty("exec").GetString());
+        Assert.False(box.GetProperty("yourAccess").GetProperty("allowAll").GetBoolean());
+        Assert.Contains("single quotes", data.GetProperty("howRulesWork").GetString());
+
+        // The same answer for one named connection, and the listing in connections_list agrees with it.
+        var one = (await b.CallAsync("ssh_rules", """{"connection":"box"}""")).Result!.Value.GetProperty("data").GetProperty("connections").EnumerateArray().Single();
+        Assert.Equal(rules.GetRawText(), one.GetProperty("rules").GetRawText());
+        var listed = (await b.CallAsync("connections_list")).Result!.Value.GetProperty("data").GetProperty("connections").EnumerateArray().Single().GetProperty("rules");
+        Assert.Equal(listed.GetRawText(), rules.GetRawText());
+
+        // Nothing ran on the host, and nothing about the host or its credential is in the answer.
+        Assert.Empty(runner.Commands);
+        var text = r.Result!.Value.GetRawText();
+        Assert.DoesNotContain("synthetic-private-key-material", text);
+        Assert.DoesNotContain("192.0.2.50", text);
+        Assert.DoesNotContain(Fingerprint, text);
+    }
+
+    [Fact]
+    public async Task The_ssh_rules_tool_follows_the_right_to_run_commands_and_names_nothing_else()
+    {
+        var (b, _) = await ArrangeAsync();
+        await using var _b = b;
+        var other = await b.AdminCallAsync("admin.connections.create", new { id = "other", type = "ssh", name = "Other", config = Config(allow: [@"uptime"]), secretBase64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("synthetic-key-2")) });
+        Assert.True(other.Ok, other.Error?.Code);
+
+        // No grant at all: the tool is not offered and so cannot be called.
+        Assert.Equal(ErrorCodes.InvalidArgument, (await b.CallAsync("ssh_rules", "{}")).Error!.Code);
+
+        // A grant on one connection shows that connection only; the other one and one that does not exist answer alike.
+        Assert.True((await Grant(b, mode: "ask")).Ok);
+        var ask = (await b.CallAsync("ssh_rules", "{}")).Result!.Value.GetProperty("data").GetProperty("connections").EnumerateArray().Single();
+        Assert.Equal("box", ask.GetProperty("id").GetString());
+        Assert.Equal("ask", ask.GetProperty("yourAccess").GetProperty("exec").GetString());
+        var notMine = await b.CallAsync("ssh_rules", """{"connection":"other"}""");
+        var unknown = await b.CallAsync("ssh_rules", """{"connection":"nothing"}""");
+        Assert.Equal(ErrorCodes.NotFound, notMine.Error!.Code);
+        Assert.Equal(ErrorCodes.NotFound, unknown.Error!.Code);
+        Assert.Equal(notMine.Error.Message, unknown.Error.Message);
+
+        // Allow-all and raw shell are reported as the broker will treat them.
+        Assert.True((await Grant(b, allowAll: true, raw: true)).Ok);
+        var all = (await b.CallAsync("ssh_rules", "{}")).Result!.Value.GetProperty("data").GetProperty("connections").EnumerateArray().Single().GetProperty("yourAccess");
+        Assert.Equal("allow", all.GetProperty("exec").GetString());
+        Assert.True(all.GetProperty("allowAll").GetBoolean());
+        Assert.True(all.GetProperty("rawShell").GetBoolean());
+
+        // A deny grant on the connection takes the tool away with the right to use it.
+        Assert.True((await Grant(b, mode: "deny")).Ok);
+        Assert.DoesNotContain("ssh_rules", await ToolNames(b));
+        Assert.Equal(ErrorCodes.InvalidArgument, (await b.CallAsync("ssh_rules", """{"connection":"box"}""")).Error!.Code);
+    }
+
+    [Fact]
+    public async Task The_ssh_rules_tool_takes_a_connection_id_and_nothing_else()
+    {
+        var (b, _) = await ArrangeAsync();
+        await using var _b = b;
+        Assert.True((await Grant(b)).Ok);
+        foreach (var bad in new[] { """{"approved":true}""", """{"connection":"box","allow":["x"]}""", """{"connection":"../box"}""", """{"connection":7}""", """{"connection":""}""" })
+            Assert.Equal(ErrorCodes.InvalidArgument, (await b.CallAsync("ssh_rules", bad)).Error!.Code);
+    }
+
     private static async Task<string> ToolSchema(TestBroker b)
     {
         await using var c = await b.AgentAsync();

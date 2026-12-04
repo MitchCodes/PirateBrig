@@ -87,6 +87,7 @@ export function ConnectAgentPage({ state, status, go }: { state: BootstrapState;
               <tr><td><code>approval_status</code></td><td>Looks up one request.</td></tr>
             </tbody>
           </table>
+          <p>An agent that may run commands on an SSH connection also gets <code>ssh_rules</code>. It shows the commands that run at once and the ones that are always refused, so the agent can plan within them. It runs nothing.</p>
           <ol>
             <li><button className="link" onClick={() => go("connections/new")}>Add a connection</button> if you have none, then open its Permissions tab and give <code>{agent || "your agent"}</code> Allow on a read operation and Ask on one that changes something.</li>
             <li>In the client, ask the agent to call <code>connections_list</code>. You should see the connection and its operations. This is the quickest check that the whole path works.</li>

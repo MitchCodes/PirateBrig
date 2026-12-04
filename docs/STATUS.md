@@ -110,12 +110,12 @@ Added under ADR 029 to 032 between 2026-12-02 and 2026-12-03. The product was re
 
 ## Test results
 
-Last run 2026-12-04 (`scripts/test.ps1`), Debug build, Windows 10 Pro 19045, .NET SDK 10.0.402, after the settings spinner, permission deletion, review notices, the removal of the typed digest and pattern approvals. WSL was hung and the Docker engine was down on this PC, so the 30 tests that need them were skipped.
+Last run 2026-12-04 (`scripts/test.ps1`), Debug build, Windows 10 Pro 19045, .NET SDK 10.0.402, after the `ssh_rules` tool, on top of the settings spinner, permission deletion, review notices, the removal of the typed digest and pattern approvals. WSL was available; the Docker engine was down on this PC, so the 4 Docker tests were skipped.
 
 | Suite | Tests | Result |
 |---|---|---|
 | PirateBrig.UnitTests | 261 | all passed |
-| PirateBrig.IntegrationTests | 570 | 540 passed, 30 skipped (WSL and Docker unavailable), none failed |
+| PirateBrig.IntegrationTests | 573 | 569 passed, 4 skipped (Docker engine unavailable), none failed |
 | PirateBrig.SecurityTests | 121 | all passed |
 | Portal front end (vitest) | 103 | all passed |
 

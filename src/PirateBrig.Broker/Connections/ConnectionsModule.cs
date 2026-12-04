@@ -64,6 +64,7 @@ public sealed class ConnectionsModule
     public const string ToolRequest = "approval_request";
     public const string ToolWait = "approval_wait";
     public const string ToolStatus = "approval_status";
+    public const string ToolSshRules = "ssh_rules";
     public static readonly TimeSpan MaxExecution = TimeSpan.FromSeconds(120);
 
     public static ConnectionsModule Attach(BrokerRuntime rt, Action<ConnectorRegistry>? register = null)
@@ -136,6 +137,10 @@ public sealed class ConnectionsModule
                 Schema.Obj(["requestId"], ("requestId", Schema.Str(40)), ("timeoutSeconds", Schema.Int(1, 120))), WaitAsync, readOnly: false),
             Fixed(ToolStatus, "Check an approval", "The current state of an approval request you made.", Schema.Obj(["requestId"], ("requestId", Schema.Str(40))), StatusAsync, readOnly: true),
         };
+        // Offered only to an agent that may run commands on at least one SSH connection, so it can see what those commands may be.
+        if (SshConnectionsFor(principal.Id).Count > 0)
+            tools.Add(Fixed(ToolSshRules, "Show the SSH command rules", "The commands you may run at once, and those that are always refused, on each SSH connection you may use, and how to send a command so it matches. Read-only; it runs nothing.",
+                Schema.Obj([], ("connection", Schema.Id("Id of one SSH connection. Leave out to see them all."))), SshRulesAsync, readOnly: true));
         foreach (var connector in Registry.All.OrderBy(c => c.Type, StringComparer.Ordinal))
         {
             var mine = active.Where(g => connections.TryGetValue(g.ConnectionId, out var c) && c.Type == connector.Type).ToList();
@@ -403,6 +408,60 @@ public sealed class ConnectionsModule
             });
         }
         return Task.FromResult<object>(new { connections = list });
+    }
+
+    private sealed record SshRulesArgs(string? Connection = null);
+
+    /// <summary>
+    /// The SSH connections this agent may run commands on: an active allow or ask grant covers exec, and no deny grant does.
+    /// Seeing a connection's rules follows the right to use it; there is no separate permission to hold or to forget.
+    /// </summary>
+    private List<(ConnectionRecord Connection, List<Grant> Grants)> SshConnectionsFor(string principalId, string? only = null)
+    {
+        var all = Grants.Active(principalId);
+        var found = new List<(ConnectionRecord, List<Grant>)>();
+        foreach (var connection in Connections.List().Where(c => c.Type == "ssh" && (only is null || c.Id == only)))
+        {
+            var covering = all.Where(g => g.ConnectionId == connection.Id && g.Covers("exec")).ToList();
+            if (covering.Count == 0 || covering.Any(g => g.Mode == "deny")) continue;
+            found.Add((connection, covering));
+        }
+        return found;
+    }
+
+    private Task<object> SshRulesAsync(ToolCall call, CancellationToken ct)
+    {
+        var args = StrictJson.Read<SshRulesArgs>(call.Args);
+        var only = args.Connection is null ? null : Check.Id(args.Connection, "connection");
+        var found = SshConnectionsFor(call.Principal.Id, only);
+        // A connection that does not exist and one this agent may not use look the same.
+        if (only is not null && found.Count == 0) { call.Denied = true; throw new ToolException(ErrorCodes.NotFound); }
+        call.Action = "ssh.rules";
+        if (only is not null) call.ResourceId = only;
+
+        var describe = Registry.Find("ssh") as IDescribable;
+        var list = new List<object>();
+        foreach (var (connection, grants) in found)
+        {
+            object? rules = null;
+            if (describe is not null)
+            {
+                try { rules = describe.DescribeForAgent(Connections.LoadConfig(connection.Id)); } catch (Exception e) when (e is CryptographicException or ToolException) { }
+            }
+            var allows = grants.Where(g => g.Mode == "allow").ToList();
+            list.Add(new
+            {
+                id = connection.Id, name = connection.Name, enabled = connection.Enabled,
+                // What your own permission does on top of the lists: the same rule the broker applies when you run a command.
+                yourAccess = new { exec = allows.Count > 0 ? "allow" : "ask", allowAll = allows.Any(g => g.AllowAll), rawShell = allows.Any(g => g.AllowAll && g.RawShell) },
+                rules,
+            });
+        }
+        return Task.FromResult<object>(new
+        {
+            connections = list,
+            howRulesWork = "A command runs at once only if the whole command matches one allowed pattern and no denied pattern. The command is the words you send, joined by single spaces; a word is wrapped in single quotes if it has anything other than letters, digits and _-./:,@%+= in it, so the two words a and b c become: a 'b c'. Patterns are regular expressions that must match all of it. A denied command is always refused, whatever your permission is. A command that matches neither list is not refused: ssh_exec answers approval_required and a person decides, unless yourAccess.allowAll is true. With rawShell, a denied pattern is searched for anywhere in the text instead.",
+        });
     }
 
     // ---------------------------------------------------------------- administration
