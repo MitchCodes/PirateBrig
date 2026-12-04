@@ -27,15 +27,18 @@ RUN npm run build
 # ---- the programs, published framework-dependent (they share the runtime in the final image)
 FROM ${DOTNET_SDK_IMAGE} AS build
 WORKDIR /src
-COPY global.json Directory.Build.props Directory.Packages.props ./
+COPY global.json Directory.Build.props Directory.Packages.props VERSION ./
 COPY src/ src/
 COPY --from=ui /src/src/PirateBrig.Portal/wwwroot src/PirateBrig.Portal/wwwroot
+# The release workflow passes the full X.Y.Z; a local build leaves it empty and gets MAJOR.MINOR.0 from the VERSION file.
+ARG VERSION=
 # Locked restore: the committed packages.lock.json files decide the versions, so the image is built from what was reviewed.
 RUN set -eux; \
+    stamp=""; case "$VERSION" in [0-9]*.[0-9]*.[0-9]*) stamp="-p:Version=$VERSION";; esac; \
     for part in Broker:broker Mcp:mcp Cli:cli Portal:portal Gateway:gateway; do \
       project="${part%%:*}"; folder="${part##*:}"; \
       dotnet publish "src/PirateBrig.${project}/PirateBrig.${project}.csproj" -c Release -r linux-x64 --no-self-contained \
-        -p:RestoreLockedMode=true -nologo -v q -o "/out/${folder}"; \
+        -p:RestoreLockedMode=true $stamp -nologo -v q -o "/out/${folder}"; \
     done
 
 # ---- the image

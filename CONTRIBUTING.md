@@ -28,9 +28,11 @@ Package versions live in `Directory.Packages.props`; pin to the .NET 10 line and
 
 Small, focused changes with a clear description. Say what changed, why, which checks you ran, and what you did not run. By contributing you agree your work is released under the [MIT license](LICENSE).
 
-## Releases
+## Releases and versions
 
-A release is a tag `vX.Y.Z` on `main`. The `docker` workflow then builds and publishes the image tagged `X.Y.Z`, `X.Y` and `latest` to the repository's configured Docker Hub namespace (repository variables `DOCKERHUB_NAMESPACE` and `DOCKERHUB_IMAGE`, with `DOCKERHUB_USERNAME` as a variable and `DOCKERHUB_TOKEN` as a secret). Pushes to `main` publish the `edge` tag. Nothing is published from pull requests or forks.
+Every push to `main` is released automatically (ADR 039). `VERSION` holds `MAJOR.MINOR` and is the only version you edit: raise it in your pull request when the change adds a feature or breaks compatibility (`0.1` to `0.2`, or to `1.0`). The patch number is added by the `docker` workflow, as one more than the highest existing tag `vMAJOR.MINOR.*`, so the first push after you raise `VERSION` is `MAJOR.MINOR.0`. Do not create tags or releases by hand, and do not edit version numbers anywhere else.
+
+The workflow builds and scans the image, publishes it as `X.Y.Z`, `X.Y`, `latest` and `sha-<commit>` to the repository's configured Docker Hub namespace (repository variables `DOCKERHUB_NAMESPACE` and `DOCKERHUB_IMAGE`, with `DOCKERHUB_USERNAME` as a variable and `DOCKERHUB_TOKEN` as a secret), and then creates the tag and the GitHub release. Without those settings it still tags and releases, and says the image was not published. Put `[skip release]` in a commit message to build and scan without releasing (for example for a documentation-only change). Nothing is published or released from pull requests or forks. `scripts/next-version.sh` shows the number the next push would get, and `scripts/test-next-version.sh` tests it.
 
 ## Base images and scanning
 

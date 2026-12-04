@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using PirateBrig.Core;
@@ -12,7 +13,9 @@ public sealed record AdapterSettings(string PipeName, string? ExpectedBrokerSid,
 public static class ServerDescription
 {
     public const string Name = "piratebrig";
-    public const string Version = "0.2.0";
+    /// <summary>The product version, stamped at build time from VERSION (and the release workflow); the +commit suffix is dropped.</summary>
+    public static string Version { get; } = typeof(ServerDescription).Assembly
+        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.0.0";
     public const string Instructions =
         "PirateBrig gives this agent access to connections (servers, mail, files, databases and so on) through an isolated broker that checks every call. " +
         "You see a tool only for an operation you have been granted; if the list is short or empty, the owner has not granted more, and asking for more is the owner's decision. " +

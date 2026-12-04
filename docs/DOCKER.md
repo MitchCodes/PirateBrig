@@ -12,7 +12,7 @@ You need Docker with the compose plugin. From a checkout:
 docker compose up -d --build
 ```
 
-Or from a published image (set `PIRATEBRIG_IMAGE` in `.env`, see below, then `docker compose up -d`). Then set the administrator password. This is you, at a terminal; nobody and nothing else can do it, and it is never an argument or an environment variable:
+Or from a published image (set `PIRATEBRIG_IMAGE` in `.env`, see below, then `docker compose up -d`). Every push to `main` is published as `X.Y.Z`, `X.Y`, `latest` and `sha-<commit>` (see CONTRIBUTING.md); pin an exact `X.Y.Z` for anything you rely on, because `latest` moves with every push. Then set the administrator password. This is you, at a terminal; nobody and nothing else can do it, and it is never an argument or an environment variable:
 
 ```powershell
 docker exec -it piratebrig piratebrig-admin password init

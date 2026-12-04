@@ -60,6 +60,8 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
+      - name: Test the version script
+        run: bash scripts/test-next-version.sh
       - name: Publish the Linux harness
         run: dotnet publish tests/PirateBrig.LinuxHarness -c Release -r linux-x64 --self-contained -o "$RUNNER_TEMP/linux-harness" -nologo -v q
       - name: Run the Linux checks

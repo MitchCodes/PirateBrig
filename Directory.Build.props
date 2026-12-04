@@ -11,5 +11,8 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <Deterministic>true</Deterministic>
+    <!-- VERSION holds MAJOR.MINOR; the release workflow adds the patch number with -p:Version=X.Y.Z (scripts/next-version.sh). -->
+    <VersionBase Condition="Exists('$(MSBuildThisFileDirectory)VERSION')">$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)VERSION').Trim())</VersionBase>
+    <VersionPrefix Condition="'$(VersionBase)' != ''">$(VersionBase).0</VersionPrefix>
   </PropertyGroup>
 </Project>

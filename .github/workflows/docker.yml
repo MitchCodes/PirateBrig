@@ -4,6 +4,12 @@ name: Docker image
 # version tags in this repository, and only when the repository variables and secret below are set. Nothing about the account or
 # the image name is written in this file.
 #
+# Versions (ADR 039). The file VERSION holds MAJOR.MINOR and is edited by a person or a coding agent when a change adds a feature
+# or breaks compatibility. Every push to main gets the next patch number automatically (scripts/next-version.sh: the highest tag
+# vMAJOR.MINOR.* plus one), is built and scanned, published as X.Y.Z, X.Y and latest when Docker Hub is set up, and then tagged and
+# released on GitHub. Nothing is committed back to main. Put [skip release] in a commit message to build and scan without a release.
+# A release made by the workflow's own token does not start another run, so there is no loop. A tag pushed by hand still publishes.
+#
 #   Repository variables:  DOCKERHUB_NAMESPACE (the account or organisation), DOCKERHUB_IMAGE (the repository name),
 #                          DOCKERHUB_USERNAME (the account that logs in)
 #   Repository secret:     DOCKERHUB_TOKEN (a Docker Hub access token with read and write scope; not your password)
@@ -27,10 +33,54 @@ env:
   TRIVY_IMAGE: ghcr.io/aquasecurity/trivy@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c
 
 jobs:
+  version:
+    name: Decide the version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      release: ${{ steps.v.outputs.release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0   # the version is computed from the existing tags
+          persist-credentials: false
+      - name: Next version
+        id: v
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          version=""; release=no
+          if [ "$EVENT" = pull_request ]; then
+            note="Pull request: built and scanned, no version."
+          elif [[ "$REF" == refs/tags/v* ]]; then
+            version="${REF#refs/tags/v}"
+            [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "tag $REF is not vMAJOR.MINOR.PATCH" >&2; exit 1; }
+            note="Tag $REF: publishes $version (the tag already exists, so no new release is made)."
+          elif [ "$REF" = refs/heads/main ]; then
+            if [[ "$COMMIT_MESSAGE" == *"[skip release]"* ]]; then
+              note="The commit says [skip release]: built and scanned, not released."
+            else
+              version="$(bash scripts/next-version.sh)"; release=yes
+              note="Next version: $version (VERSION says $(tr -d ' \r\n' < VERSION))."
+            fi
+          else
+            note="$REF is not main: built and scanned, no version."
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "$note" | tee -a "$GITHUB_STEP_SUMMARY"
+
   image:
     name: Build, scan and publish
+    needs: version
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    outputs:
+      published: ${{ steps.plan.outputs.publish }}
+      image: ${{ steps.plan.outputs.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,10 +95,12 @@ jobs:
           HAS_TOKEN: ${{ secrets.DOCKERHUB_TOKEN != '' }}
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           publish=no
           reason=""
           if [ "$EVENT" = pull_request ]; then reason="pull requests build and scan only"
+          elif [ -z "$VERSION" ]; then reason="there is no version for this run"
           elif [ -z "$NAMESPACE" ] || [ -z "$IMAGE_NAME" ] || [ -z "$USERNAME" ] || [ "$HAS_TOKEN" != true ]; then
             reason="the variables DOCKERHUB_NAMESPACE, DOCKERHUB_IMAGE and DOCKERHUB_USERNAME and the secret DOCKERHUB_TOKEN are not all set"
           elif [ "$REF" != refs/heads/main ] && [[ "$REF" != refs/tags/v* ]]; then reason="only main and version tags publish"
@@ -69,10 +121,13 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ steps.plan.outputs.image }}
+          # latest is set explicitly: only a run with a version publishes anything, and only it moves latest.
+          flavor: latest=false
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=edge,branch=main
+            type=semver,pattern={{version}},value=${{ needs.version.outputs.version }},enable=${{ needs.version.outputs.version != '' }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.version.outputs.version }},enable=${{ needs.version.outputs.version != '' }}
+            type=raw,value=latest,enable=${{ needs.version.outputs.version != '' }}
+            type=sha
             type=ref,event=pr
 
       - name: Build for scanning
@@ -84,7 +139,7 @@ jobs:
           push: false
           tags: piratebrig:scan
           build-args: |
-            VERSION=${{ steps.meta.outputs.version }}
+            VERSION=${{ needs.version.outputs.version || steps.meta.outputs.version }}
             REVISION=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -114,7 +169,7 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
-            VERSION=${{ steps.meta.outputs.version }}
+            VERSION=${{ needs.version.outputs.version || steps.meta.outputs.version }}
             REVISION=${{ github.sha }}
           provenance: mode=max
           sbom: true
@@ -129,3 +184,30 @@ jobs:
           if [ "$PUBLISHED" = yes ]; then
             { echo "### Published"; echo; echo '```'; echo "$TAGS"; echo '```'; echo; echo "Platform: linux/amd64 only. arm64 has not been built or run."; } >> "$GITHUB_STEP_SUMMARY"
           fi
+
+  release:
+    name: Tag and release
+    needs: [version, image]
+    if: needs.version.outputs.release == 'yes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write   # the only job that can write; it creates the tag and the GitHub release and nothing else
+    steps:
+      # Runs only after the image was built and scanned (and published, when Docker Hub is set up), so a failed build burns no
+      # version. If this step itself fails after publishing, the next run computes the same number and republishes it.
+      - name: Create the tag and the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+          PUBLISHED: ${{ needs.image.outputs.published }}
+          IMAGE: ${{ needs.image.outputs.image }}
+        run: |
+          if [ "$PUBLISHED" = yes ]; then
+            notes="Docker image: \`$IMAGE:$VERSION\` (also \`$IMAGE:latest\`), linux/amd64 only."
+          else
+            notes="Docker image: not published for this release (the Docker Hub variables and secret are not set)."
+          fi
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "v$VERSION" \
+            --generate-notes --notes "$notes"
+          echo "Released v$VERSION" >> "$GITHUB_STEP_SUMMARY"
