@@ -113,7 +113,7 @@ public sealed class SshNetCommandRunner(BrokerOptions options) : ISshCommandRunn
 /// Run commands on a host over SSH, under per-connection allow and deny rules. Commands are argv arrays rendered
 /// into one exactly-quoted string (see <see cref="SshCommandRules"/>). Shell features need an explicit raw-shell grant.
 /// </summary>
-public sealed class SshConnector(ISshCommandRunner runner) : IConnector, IRememberable, IDescribable
+public sealed class SshConnector(ISshCommandRunner runner) : IConnector, IRememberable, IPatternRememberable, IDescribable
 {
     public string Type => "ssh";
     public string Title => "SSH";
@@ -324,9 +324,13 @@ public sealed class SshConnector(ISshCommandRunner runner) : IConnector, IRememb
     {
         var a = StrictJson.Read<ExecArgs>(args);
         if (a.Shell is not null) throw ToolException.Invalid("scope");
+        return AddAllowRule(config, Regex.Escape(SshCommandRules.Render(a.Argv ?? throw ToolException.Invalid("argv"))));
+    }
+
+    private JsonElement AddAllowRule(JsonElement config, string rule)
+    {
         var c = Read(config);
-        var exact = Regex.Escape(SshCommandRules.Render(a.Argv ?? throw ToolException.Invalid("argv")));
-        var list = (c.Allow ?? []).Append(exact).Distinct().ToList();
+        var list = (c.Allow ?? []).Append(rule).Distinct().ToList();
         try
         {
             // The acknowledgement is not touched: remembering a command that can run other programs is refused, not waved through.
@@ -337,6 +341,70 @@ public sealed class SshConnector(ISshCommandRunner runner) : IConnector, IRememb
             }));
         }
         catch (ConnectionConfigException) { throw ToolException.Invalid("scope"); }
+    }
+
+    // ---------------------------------------------------------------- allow a command with some words left open
+
+    /// <summary>The most words that may be left open in one rule.</summary>
+    public const int MaxOpenWords = 4;
+
+    // What an open word may be. Both stay inside the characters that a shell reads as plain text, so the word is never quoted: it cannot hold a
+    // space, a quote, a glob, a pipe or a separator, and so it cannot become a second word or a second command. A name cannot start with "-", so
+    // it cannot be an option either, and it has no "/", so it cannot reach another directory.
+    private const string NameRule = "[A-Za-z0-9_.@:,%+=][A-Za-z0-9_.@:,%+=-]{0,127}";
+    private const string NumberRule = "[0-9]{1,9}";
+
+    private static bool IsProgramThatRunsPrograms(string program)
+    {
+        var name = program[(program.LastIndexOf('/') + 1)..];
+        return SshCommandRules.EscapeHatches.Contains(name, StringComparer.Ordinal);
+    }
+
+    /// <summary>True when the request is one command given as words (not raw shell) for a program that does not run other programs, with more than the program itself.</summary>
+    public bool OffersPattern(JsonElement args)
+    {
+        try
+        {
+            var a = StrictJson.Read<ExecArgs>(args);
+            return a.Shell is null && a.Argv is { Count: >= 2 } argv && !IsProgramThatRunsPrograms(argv[0]);
+        }
+        catch (ToolException) { return false; }
+    }
+
+    /// <summary>
+    /// Allows this command with some of its words open. The administrator gives one choice per word: "exact" (this word, nothing else),
+    /// "name" (any one name) or "number" (any one number). There is no choice that means "anything else", so the command cannot grow: it keeps
+    /// the same number of words, the program and every exact word are fixed, and an open word is one plain word that cannot start with "-".
+    /// The rule must also match the command that was asked for, so approving it approves that command too.
+    /// </summary>
+    public JsonElement RememberPattern(JsonElement config, string operation, JsonElement args, JsonElement pattern)
+    {
+        var a = StrictJson.Read<ExecArgs>(args);
+        if (a.Shell is not null || a.Argv is not { Count: >= 2 } argv) throw ToolException.Invalid("scope");
+        var rendered = SshCommandRules.Render(argv);
+        if (IsProgramThatRunsPrograms(argv[0])) throw ToolException.Invalid("pattern");
+        if (pattern.ValueKind != JsonValueKind.Array || pattern.GetArrayLength() != argv.Count) throw ToolException.Invalid("pattern");
+        var kinds = pattern.EnumerateArray().Select(k => k.ValueKind == JsonValueKind.String ? k.GetString()! : throw ToolException.Invalid("pattern")).ToList();
+        var open = kinds.Count(k => k != "exact");
+        if (kinds[0] != "exact" || open is 0 || open > MaxOpenWords) throw ToolException.Invalid("pattern");
+
+        var parts = new List<string>(argv.Count);
+        for (var i = 0; i < argv.Count; i++)
+            parts.Add(kinds[i] switch
+            {
+                "exact" => Regex.Escape(SshCommandRules.Quote(argv[i])),
+                "name" => NameRule,
+                "number" => NumberRule,
+                _ => throw ToolException.Invalid("pattern"),
+            });
+        var rule = string.Join(" ", parts);
+        try
+        {
+            // It has to cover the command that was asked for, or the approval would be for something else.
+            if (!SshCommandRules.Matches(SshCommandRules.Compile(rule), rendered, failureCountsAsMatch: false)) throw ToolException.Invalid("pattern");
+        }
+        catch (ArgumentException) { throw ToolException.Invalid("pattern"); }
+        return AddAllowRule(config, rule);
     }
 
     public object DescribeForAgent(JsonElement config)

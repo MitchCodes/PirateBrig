@@ -289,6 +289,118 @@ public class SshRuleTests
         Assert.All(runner.Commands, c => Assert.Equal("systemctl status nginx", c));
     }
 
+    private static async Task<(string Id, string Digest)> AskAsync(TestBroker b, params string[] argv)
+    {
+        var id = (await Exec(b, new { argv })).Result!.Value.GetProperty("data").GetProperty("requestId").GetString()!;
+        var digest = (await b.AdminCallAsync("admin.approvals.get", new { id })).Result!.Value.GetProperty("approval").GetProperty("digest").GetString()!;
+        return (id, digest);
+    }
+
+    private static async Task<string> StatusOf(TestBroker b, params string[] argv)
+    {
+        var r = await Exec(b, new { argv });
+        return r.Result is { } ok ? ok.GetProperty("data").GetProperty("status").GetString()! : "error:" + r.Error!.Code + " for " + string.Join(" ", argv);
+    }
+
+    [Fact]
+    public async Task A_command_can_be_allowed_with_words_left_open_and_it_cannot_grow_into_another_command()
+    {
+        var (b, runner) = await ArrangeAsync();
+        await using var _b = b;
+        Assert.True((await Grant(b)).Ok);
+
+        var (id, digest) = await AskAsync(b, "journalctl", "-u", "nginx", "-n", "50");
+        var detail = (await b.AdminCallAsync("admin.approvals.get", new { id })).Result!.Value;
+        Assert.True(detail.GetProperty("pattern").GetBoolean());
+        // Any service name and any line count; the program and both options stay fixed.
+        Assert.True((await b.AdminCallAsync("admin.approvals.decide", new { id, approve = true, scope = "pattern", digest, pattern = new[] { "exact", "exact", "name", "exact", "number" } })).Ok);
+        Assert.Equal("done", (await b.CallAsync("approval_wait", $$"""{"requestId":"{{id}}","timeoutSeconds":5}""")).Result!.Value.GetProperty("data").GetProperty("status").GetString());
+
+        Assert.Equal("done", await StatusOf(b, "journalctl", "-u", "sshd", "-n", "20"));
+        Assert.Equal("done", await StatusOf(b, "journalctl", "-u", "my-app@1.service", "-n", "5"));
+        Assert.Equal(["journalctl -u nginx -n 50", "journalctl -u sshd -n 20", "journalctl -u my-app@1.service -n 5"], runner.Commands);
+
+        // Nothing else gets through the open words: more words, a second command in a word, an option in place of a name, a path, a different program,
+        // a number with something after it, raw shell text.
+        string[][] refused =
+        [
+            ["journalctl", "-u", "sshd", "-n", "20", "--file", "/var/log/x"],
+            ["journalctl", "-u", "sshd; rm -rf /", "-n", "20"],
+            ["journalctl", "-u", "sshd && id", "-n", "20"],
+            ["journalctl", "-u", "$(id)", "-n", "20"],
+            ["journalctl", "-u", "*", "-n", "20"],
+            ["journalctl", "-u", "-D", "-n", "20"],
+            ["journalctl", "-u", "../x", "-n", "20"],
+            ["journalctl", "-u", "a/b", "-n", "20"],
+            ["journalctl", "-u", "sshd", "-n", "20x"],
+            ["journalctl", "-u", "sshd", "-n", "-1"],
+            ["journalctl", "-u", "sshd", "-f", "20"],
+            ["journalctl", "-u", "sshd"],
+            ["journalctl", "-k", "sshd", "-n", "20"],
+            ["/usr/bin/journalctl", "-u", "sshd", "-n", "20"],
+            ["sh", "-u", "sshd", "-n", "20"],
+        ];
+        foreach (var argv in refused) Assert.Equal("approval_required", await StatusOf(b, argv));
+        var raw = await b.CallAsync("ssh_exec", WithConnection(new { shell = "journalctl -u sshd -n 20; id" }));
+        Assert.NotEqual("done", raw.Result?.GetProperty("data").GetProperty("status").GetString());
+        // Only the three allowed commands ever ran.
+        Assert.Equal(3, runner.Commands.Count);
+    }
+
+    [Fact]
+    public async Task A_command_with_open_words_is_refused_unless_it_is_safe_and_nothing_is_half_decided()
+    {
+        var (b, runner) = await ArrangeAsync();
+        await using var _b = b;
+        Assert.True((await Grant(b)).Ok);
+
+        async Task Refused(string[] argv, object? pattern, bool digestGiven = true, string scope = "pattern")
+        {
+            var (id, digest) = await AskAsync(b, argv);
+            var r = await b.AdminCallAsync("admin.approvals.decide", new { id, approve = true, scope, digest = digestGiven ? digest : null, pattern });
+            Assert.Equal(ErrorCodes.InvalidArgument, r.Error!.Code);
+            Assert.Equal("pending", (await b.AdminCallAsync("admin.approvals.get", new { id })).Result!.Value.GetProperty("approval").GetProperty("state").GetString());
+        }
+
+        // The rule does not change anything about the connection when it is refused.
+        var before = (await b.AdminCallAsync("admin.connections.get", new { id = "box" })).Result!.Value.GetRawText();
+        await Refused(["journalctl", "-u", "a"], new[] { "exact", "exact", "exact" });               // nothing open: that is "remember", not a pattern
+        await Refused(["journalctl", "-u", "a"], new[] { "exact", "name" });                          // wrong number of choices
+        await Refused(["journalctl", "-u", "a"], new[] { "name", "exact", "name" });                  // the program cannot be open
+        await Refused(["journalctl", "-u", "a"], new[] { "exact", "exact", "anything" });             // there is no "anything"
+        await Refused(["journalctl", "-u", "a"], new[] { "exact", "exact", ".*" });                   // and no free-form pattern
+        await Refused(["journalctl", "-u", "a"], new[] { "exact", "exact", "rest" });
+        await Refused(["journalctl", "-u", "a"], null);                                               // no choices
+        await Refused(["journalctl", "-u", "a"], "exact exact name");                                 // not a list
+        await Refused(["journalctl", "-u", "a b"], new[] { "exact", "exact", "name" });               // the word asked for is not a plain name
+        await Refused(["journalctl", "-u", "-x"], new[] { "exact", "exact", "name" });                // it starts with a dash
+        await Refused(["journalctl", "-n", "007x"], new[] { "exact", "exact", "number" });
+        await Refused(["a", "b", "c", "d", "e", "f"], new[] { "exact", "name", "name", "name", "name", "name" }); // five open words
+        await Refused(["journalctl", "-u", "a"], new[] { "exact", "exact", "name" }, digestGiven: false);
+        // A program that runs other programs is never given open words, whatever it is called or where it lives.
+        foreach (var program in new[] { "env", "/usr/bin/env", "xargs", "git", "docker", "find", "sudo", "bash" })
+        {
+            var (id, digest) = await AskAsync(b, program, "x");
+            Assert.False((await b.AdminCallAsync("admin.approvals.get", new { id })).Result!.Value.GetProperty("pattern").GetBoolean());
+            Assert.Equal(ErrorCodes.InvalidArgument, (await b.AdminCallAsync("admin.approvals.decide", new { id, approve = true, scope = "pattern", digest, pattern = new[] { "exact", "name" } })).Error!.Code);
+        }
+        Assert.Equal(before, (await b.AdminCallAsync("admin.connections.get", new { id = "box" })).Result!.Value.GetRawText());
+        Assert.Empty(runner.Commands);
+    }
+
+    [Fact]
+    public async Task Open_words_are_offered_only_where_there_are_words_to_open()
+    {
+        var (b, _) = await ArrangeAsync();
+        await using var _b = b;
+        Assert.True((await Grant(b)).Ok);
+        // A program with no arguments, and raw shell text, have nothing to open.
+        var (single, _) = await AskAsync(b, "uptime");
+        Assert.False((await b.AdminCallAsync("admin.approvals.get", new { id = single })).Result!.Value.GetProperty("pattern").GetBoolean());
+        var (two, _) = await AskAsync(b, "uptime", "-p");
+        Assert.True((await b.AdminCallAsync("admin.approvals.get", new { id = two })).Result!.Value.GetProperty("pattern").GetBoolean());
+    }
+
     [Fact]
     public async Task Output_is_redacted_the_secret_is_never_shown_and_the_quoting_self_test_catches_a_bad_shell()
     {

@@ -696,6 +696,41 @@ describe("requests from agents", () => {
     expect(calls.find(c => c.key === "POST /approvals/ap_1/decide")!.body).toEqual({ approve: true, scope: "remember", hours: null, digest: "sha256:" + "cd34ef56ab12".padEnd(64, "0") });
   });
 
+  it("lets the person open some words of a command, offers only choices a word fits, and sends one choice per word", async () => {
+    const argv = ["journalctl", "-u", "nginx", "-n", "50", "a b"];
+    const calls = mockApi({ ...routes(), "GET /approvals/ap_1": () => ({ approval: row(), arguments: { argv }, remember: true, pattern: true, digestRequired: true }) });
+    page(<ApprovalsPage status={brokerStatus as any} refresh={async () => {}} />);
+    fireEvent.click((await screen.findAllByRole("button", { name: "Review" }))[0]);
+    const choose = async (n: number, w: string) => await screen.findByLabelText(`Word ${n}: ${w}`) as HTMLSelectElement;
+    const send = await screen.findByRole("button", { name: "Always allow this pattern" }) as HTMLButtonElement;
+    expect(send.disabled).toBe(true); // nothing is open yet: that would be "exactly this"
+    expect((await choose(1, "journalctl")).disabled).toBe(true); // the program cannot be opened
+    // A number is not offered for a word that is not one, and nothing is offered for a word with a space in it.
+    const optionOf = (sel: HTMLSelectElement, label: string) => [...sel.options].find(o => o.textContent === label)!;
+    expect(optionOf(await choose(3, "nginx"), "any number").disabled).toBe(true);
+    expect(optionOf(await choose(5, "50"), "any number").disabled).toBe(false);
+    expect(optionOf(await choose(6, "a b"), "any name").disabled).toBe(true);
+    expect(optionOf(await choose(4, "-n"), "any name").disabled).toBe(true); // an option is not a name
+
+    fireEvent.change(await choose(3, "nginx"), { target: { value: "name" } });
+    fireEvent.change(await choose(5, "50"), { target: { value: "number" } });
+    expect(screen.getByLabelText("Pattern preview").textContent).toBe("journalctl -u <any name> -n <any number> a b");
+    expect(send.disabled).toBe(false);
+    fireEvent.click(send);
+    await waitFor(() => expect(calls.some(c => c.key === "POST /approvals/ap_1/decide")).toBe(true));
+    expect(calls.find(c => c.key === "POST /approvals/ap_1/decide")!.body).toEqual({
+      approve: true, scope: "pattern", hours: null, digest: "sha256:" + "cd34ef56ab12".padEnd(64, "0"), pattern: ["exact", "exact", "name", "exact", "number", "exact"],
+    });
+  });
+
+  it("offers no pattern for a request that has none to offer", async () => {
+    mockApi(routes());
+    page(<ApprovalsPage status={brokerStatus as any} refresh={async () => {}} />);
+    fireEvent.click((await screen.findAllByRole("button", { name: "Review" }))[0]);
+    await screen.findByRole("button", { name: "Approve once" });
+    expect(screen.queryByRole("button", { name: "Always allow this pattern" })).toBeNull();
+  });
+
   it("denies without a digest and needs none for a read", async () => {
     const calls = mockApi(routes(0, false));
     page(<ApprovalsPage status={brokerStatus as any} refresh={async () => {}} />);

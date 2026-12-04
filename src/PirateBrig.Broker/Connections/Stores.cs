@@ -271,7 +271,7 @@ public sealed record ApprovalRecord(string Id, string PrincipalId, string Connec
 public sealed class ApprovalStore(Database database, ISecretProtector protector, TimeProvider clock)
 {
     public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(30);
-    public static readonly IReadOnlyList<string> Scopes = ["once", "remember", "hours"];
+    public static readonly IReadOnlyList<string> Scopes = ["once", "remember", "pattern", "hours"];
     private const string Columns = "id, principal_id, connection_id, operation, digest, summary, reason, risk, state, created_at, expires_at, decided_at, decided_by, decision, hours, connection_revision";
 
     private static ApprovalRecord Map(Microsoft.Data.Sqlite.SqliteDataReader r) =>

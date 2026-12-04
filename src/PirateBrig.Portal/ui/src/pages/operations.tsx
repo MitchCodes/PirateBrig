@@ -1,6 +1,6 @@
 // Approvals and operations, maintenance windows, scheduled checks and the audit view.
 import { useEffect, useState } from "react";
-import { del, get, post, loadInventory, when, actor, isAdminRead, remaining, riskLabel, type ApprovalDetail, type ApprovalRow, type AuditEvent, type BrokerStatus, type Connection, type Operation, type Plan, type PlanDetail } from "../api";
+import { del, get, post, loadInventory, when, actor, isAdminRead, remaining, riskLabel, MAX_OPEN_WORDS, OPEN_WORD_RULES, type WordChoice, type ApprovalDetail, type ApprovalRow, type AuditEvent, type BrokerStatus, type Connection, type Operation, type Plan, type PlanDetail } from "../api";
 import { Badge, Callout, Card, Confirm, Empty, Field, Icon, PageHeader, useAction, useLoad, type Tone } from "../ui";
 
 const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
@@ -20,6 +20,7 @@ function AgentRequests({ engaged, onChanged, refreshKey }: { engaged: boolean; o
   const list = useLoad<ApprovalRow[]>("/approvals?state=pending", d => d.approvals ?? [], []);
   const [open, setOpen] = useState<ApprovalDetail | null>(null);
   const [hours, setHours] = useState("2");
+  const [choices, setChoices] = useState<WordChoice[]>([]);
   const reload = list.reload;
   useEffect(() => { const t = setInterval(() => { void reload(); }, 10000); return () => clearInterval(t); }, [reload]);
   // The app noticed a new request: show it now instead of at the next tick.
@@ -27,9 +28,12 @@ function AgentRequests({ engaged, onChanged, refreshKey }: { engaged: boolean; o
 
   async function review(id: string) {
     const r = await get<ApprovalDetail>(`/approvals/${id}`);
-    if (r.ok) setOpen(r.data);
+    if (r.ok) { setOpen(r.data); setChoices(wordsOf(r.data).map(() => "exact")); }
   }
-  const decide = (approve: boolean, scope: string, label: string) => open && act.run(label, () => post(`/approvals/${open.approval.id}/decide`, { approve, scope, hours: scope === "hours" ? Number(hours) : null, digest: approve ? open.approval.digest : null }), async () => { setOpen(null); await reload(); await onChanged(); });
+  const decide = (approve: boolean, scope: string, label: string) => open && act.run(label, () => post(`/approvals/${open.approval.id}/decide`, { approve, scope, hours: scope === "hours" ? Number(hours) : null, digest: approve ? open.approval.digest : null, ...(scope === "pattern" ? { pattern: choices } : {}) }), async () => { setOpen(null); await reload(); await onChanged(); });
+
+  const words = open ? wordsOf(open) : [];
+  const openCount = choices.filter(c => c !== "exact").length;
 
   return (
     <>
@@ -66,11 +70,39 @@ function AgentRequests({ engaged, onChanged, refreshKey }: { engaged: boolean; o
             <span className="inline-field"><button className="btn secondary" disabled={act.busy || engaged || !(Number(hours) >= 1 && Number(hours) <= 72)} onClick={() => decide(true, "hours", "Approve for hours")}>Allow this agent anything on this connection for</button><input aria-label="Hours" inputMode="numeric" value={hours} onChange={e => setHours(e.target.value)} /> h</span>
             <button className="btn secondary" disabled={act.busy} onClick={() => decide(false, "deny", "Deny")}>Deny</button>
           </div>
+          {open.pattern && words.length > 1 && (
+            <div className="pattern-editor">
+              <h3>Or allow a pattern, so the next one needs no approval</h3>
+              <p className="muted small">For a command like this one where only some words change (a service name, a number of lines). Choose which words may change. Every word keeps its place and there is no way to add words after the last one: <strong>only the words you open can differ, and each is one plain word</strong> (no spaces, quotes, slashes or leading dash). The command is allowed for every agent with permission on this connection. Blocked rules still win.</p>
+              <table className="words">
+                <tbody>{words.map((w, i) => (
+                  <tr key={i}>
+                    <td><code>{w}</code></td>
+                    <td>
+                      <select aria-label={`Word ${i + 1}: ${w}`} value={choices[i] ?? "exact"} disabled={i === 0 || act.busy} onChange={e => setChoices(choices.map((c, j) => (j === i ? e.target.value as WordChoice : c)))}>
+                        <option value="exact">exactly this</option>
+                        {(Object.keys(OPEN_WORD_RULES) as Exclude<WordChoice, "exact">[]).map(k => <option key={k} value={k} disabled={!OPEN_WORD_RULES[k].test.test(w)}>{OPEN_WORD_RULES[k].label}</option>)}
+                      </select>
+                    </td>
+                  </tr>
+                ))}</tbody>
+              </table>
+              <p>Allows: <code aria-label="Pattern preview">{words.map((w, i) => (choices[i] && choices[i] !== "exact" ? `<${OPEN_WORD_RULES[choices[i] as Exclude<WordChoice, "exact">].label}>` : w)).join(" ")}</code></p>
+              {openCount > MAX_OPEN_WORDS && <p className="muted small">At most {MAX_OPEN_WORDS} words can be open.</p>}
+              <div className="row"><button className="btn secondary" disabled={act.busy || engaged || openCount === 0 || openCount > MAX_OPEN_WORDS} onClick={() => decide(true, "pattern", "Approve and allow the pattern")}>Always allow this pattern</button></div>
+            </div>
+          )}
           <p className="muted small">Approving covers this one request, exactly as shown. Blocked rules still apply afterwards, and a change to the connection cancels the request.</p>
         </Card>
       )}
     </>
   );
+}
+
+/** The words of the command an agent asked to run, when it is a list of words (not raw shell text). */
+function wordsOf(detail: ApprovalDetail): string[] {
+  const argv = (detail.arguments as { argv?: unknown } | null)?.argv;
+  return Array.isArray(argv) && argv.every(w => typeof w === "string") ? (argv as string[]) : [];
 }
 
 export function ApprovalsPage({ status, refresh, reviewTick }: { status: BrokerStatus | null; refresh: () => Promise<void>; reviewTick?: number }) {

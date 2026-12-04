@@ -249,7 +249,19 @@ export type ApprovalRow = {
   id: string; principalId: string; connectionId: string; operation: string; digest: string; summary: string; reason: string; risk: number;
   state: string; createdAt: string; expiresAt: string; decidedAt?: string | null; decidedBy?: string | null; decision?: string | null;
 };
-export type ApprovalDetail = { approval: ApprovalRow; arguments: unknown; remember: boolean; digestRequired: boolean };
+export type ApprovalDetail = { approval: ApprovalRow; arguments: unknown; remember: boolean; pattern?: boolean; digestRequired: boolean };
+
+/**
+ * What a word left open in an allowed command may be. These mirror the broker's rules, which are the ones that count (the broker refuses
+ * anything else); here they only decide which choices a word is offered. Neither kind can hold a space, quote, glob, slash or separator, and
+ * neither can start with "-", so an open word is always one plain word.
+ */
+export type WordChoice = "exact" | "name" | "number";
+export const OPEN_WORD_RULES: Record<Exclude<WordChoice, "exact">, { label: string; test: RegExp }> = {
+  name: { label: "any name", test: /^[A-Za-z0-9_.@:,%+=][A-Za-z0-9_.@:,%+=-]{0,127}$/ },
+  number: { label: "any number", test: /^[0-9]{1,9}$/ },
+};
+export const MAX_OPEN_WORDS = 4;
 export type RuleCheckResult = { verdict: "listed" | "unlisted" | "blocked"; summary: string; reason?: string | null; underAllowAll: "listed" | "unlisted" | "blocked" };
 export type GatewayTest = { ok: boolean; reachable?: boolean; hostKey?: string; authenticated?: boolean | null; quoting?: string; reason?: string | null; detail?: string };
 

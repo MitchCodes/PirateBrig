@@ -200,3 +200,6 @@ details.advanced { margin:14px 0 4px; }
 details.advanced summary { cursor:pointer; color:var(--muted); }
 details.advanced pre { font-family:var(--mono); font-size:12.5px; background:var(--surface-2, var(--surface)); border:1px solid var(--line); border-radius:var(--radius-sm); padding:10px 12px; overflow:auto; max-height:260px; }
 ol.steps { margin:8px 0 12px 20px; padding:0; display:flex; flex-direction:column; gap:4px; }
+.pattern-editor { margin-top:16px; padding-top:12px; border-top:1px solid var(--line); }
+.pattern-editor h3 { margin:0 0 6px; font-size:15px; }
+.pattern-editor table.words { width:auto; margin:8px 0; } .pattern-editor table.words td { padding:4px 12px 4px 0; border:0; }

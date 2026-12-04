@@ -22,6 +22,18 @@ public interface IRememberable
     JsonElement Remember(JsonElement config, string operation, JsonElement args);
 }
 
+/// <summary>
+/// A connector that can turn one approved action into a permanent allow rule with parts left open, as the administrator chose. The
+/// connector decides what "open" may mean and refuses anything that would let the action grow into another one.
+/// </summary>
+public interface IPatternRememberable
+{
+    /// <summary>Whether the action can be allowed with parts left open at all.</summary>
+    bool OffersPattern(JsonElement args);
+    /// <summary>The connection's configuration with a rule built from the action and the administrator's choices added to its allow rules.</summary>
+    JsonElement RememberPattern(JsonElement config, string operation, JsonElement args, JsonElement pattern);
+}
+
 /// <summary>A connector that tells an agent what its connection allows, so the agent can plan within it.</summary>
 public interface IDescribable
 {
@@ -403,7 +415,7 @@ public sealed class ConnectionsModule
     private sealed record GrantArgs(string PrincipalId, string ConnectionId, string Operation, string Mode, bool AllowAll = false, bool RawShell = false, double? Hours = null, string Note = "");
     private sealed record GrantListArgs(string? PrincipalId = null, string? ConnectionId = null);
     private sealed record ApprovalListArgs(string? State = null);
-    private sealed record DecideArgs(string Id, bool Approve, string Scope = "once", int? Hours = null, string? Digest = null);
+    private sealed record DecideArgs(string Id, bool Approve, string Scope = "once", int? Hours = null, string? Digest = null, JsonElement? Pattern = null);
 
     private IConnector Connector(string type) => Registry.Find(type) ?? throw ToolException.Invalid("type");
 
@@ -582,6 +594,7 @@ public sealed class ConnectionsModule
             {
                 approval = r, arguments = Approvals.LoadArgs(r.Id), connection = connection is null ? null : Describe(connection),
                 remember = connection is not null && Registry.Find(connection.Type) is IRememberable,
+                pattern = connection is not null && Registry.Find(connection.Type) is IPatternRememberable pr && pr.OffersPattern(Approvals.LoadArgs(r.Id)),
                 digestRequired = r.Risk >= (int)Risk.Destructive,
             };
         });
@@ -620,6 +633,17 @@ public sealed class ConnectionsModule
                 if (!Approvals.Decide(r.Id, true, "remember", null, decidedBy)) throw new ToolException(ErrorCodes.PreconditionFailed);
                 var updated = Connections.Update(connection.Id, null, remembered, null, false);
                 // Computed before the write: nothing may read the database from inside a write transaction.
+                var digest = ApprovalStore.DigestOf(connection.Id, updated.Revision, r.Operation, stored);
+                _rt.Database.Write(db => db.Exec("UPDATE connector_approvals SET connection_revision=$v, digest=$d WHERE id=$i", ("$v", updated.Revision), ("$d", digest), ("$i", r.Id)));
+            }
+            else if (a.Scope == "pattern")
+            {
+                // A standing rule built from the administrator's choices. Only an administrator session reaches this (chat never sends a pattern).
+                if (connector is not IPatternRememberable patterned || a.Pattern is not { } choices) throw ToolException.Invalid("scope");
+                var stored = Approvals.LoadArgs(r.Id);
+                var widened = patterned.RememberPattern(Connections.LoadConfig(connection.Id), r.Operation, stored, choices);
+                if (!Approvals.Decide(r.Id, true, "pattern", null, decidedBy)) throw new ToolException(ErrorCodes.PreconditionFailed);
+                var updated = Connections.Update(connection.Id, null, widened, null, false);
                 var digest = ApprovalStore.DigestOf(connection.Id, updated.Revision, r.Operation, stored);
                 _rt.Database.Write(db => db.Exec("UPDATE connector_approvals SET connection_revision=$v, digest=$d WHERE id=$i", ("$v", updated.Revision), ("$d", digest), ("$i", r.Id)));
             }

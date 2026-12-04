@@ -112,7 +112,7 @@ public sealed record NewGrantRequest(string PrincipalId, string ConnectionId, st
 public sealed record OAuthStartRequest(string Id);
 public sealed record OAuthCompleteRequest(string State, string Code);
 public sealed record ChatChannelRequest(bool Enabled, string Channel, string? BotToken = null, string? AppToken = null, IReadOnlyList<string>? Approvers = null, string? MaxRisk = null);
-public sealed record DecideRequest(bool Approve, string Scope = "once", int? Hours = null, string? Digest = null);
+public sealed record DecideRequest(bool Approve, string Scope = "once", int? Hours = null, string? Digest = null, System.Text.Json.JsonElement? Pattern = null);
 public sealed record EnrollRequest(string Name, int? ExpiresInDays = null);
 public sealed record EmergencyRequest(bool Engaged);
 public sealed record PasswordRequest(string Password);
@@ -341,7 +341,7 @@ public static class SetupApp
         api.MapGet("/approvals", (string? state, CancellationToken ct) => broker.CallAsync("admin.approvals.list", new { state }, ct));
         api.MapGet("/approvals/{id}", (string id, CancellationToken ct) => broker.CallAsync("admin.approvals.get", new { id }, ct));
         api.MapPost("/approvals/{id}/decide", (string id, DecideRequest r, CancellationToken ct) =>
-            broker.CallAsync("admin.approvals.decide", new { id, approve = r.Approve, scope = r.Scope, hours = r.Hours, digest = r.Approve ? r.Digest : null }, ct));
+            broker.CallAsync("admin.approvals.decide", new { id, approve = r.Approve, scope = r.Scope, hours = r.Hours, digest = r.Approve ? r.Digest : null, pattern = r.Approve && r.Scope == "pattern" ? r.Pattern : null }, ct));
 
         // ---- Slack and Discord as places to approve (ADR 031). Bot tokens travel to the broker once and are never returned.
         api.MapGet("/chat", (CancellationToken ct) => broker.CallAsync("admin.chat.get", new { }, ct));

@@ -15,7 +15,7 @@ Added under ADR 029 to 032 between 2026-12-02 and 2026-12-03. The product was re
 | Connection store | Config and secret sealed per connection; only id, type, name and enabled state in clear; revision bumps cancel approvals made for an older version; added to the tamper seal |
 | Grants | Agent × connection × operation, mode allow, ask or deny, allow-all, raw shell, optional expiry, revoke. Order: deny grant, connection block rules (nothing overrides them), allow, ask, nothing. Tested at the expiry boundary and for a deny beating allow-all |
 | Agent enrollment | Every agent presents its own token on every channel, local included; tools are generated per agent from its active grants; an ungranted tool and an unknown tool look the same. Token digest only is stored |
-| Approvals in the portal | Exact arguments sealed with a digest, 30-minute life, single use, bound to the connection revision; approve once, remember, or for N hours; remember is refused for an operation that can run other programs |
+| Approvals in the portal | Exact arguments sealed with a digest, 30-minute life, single use, bound to the connection revision; approve once, remember, allow a pattern with chosen words open (SSH commands: each open word is one plain name or number, the program is fixed and cannot be open, the number of words cannot grow), or for N hours; remember and patterns are refused for an operation that can run other programs |
 | SSH connection | Argv only, rendered as an exactly-quoted POSIX string and matched by anchored allow and deny regexes on the non-backtracking engine with a 100 ms limit; raw shell only under an explicit grant; escape-hatch programs need an acknowledgement. Verified against the real WSL sshd, including a bypass corpus |
 | Directory connection | Plain relative names only; links, the broker's own folders and `*.token` files refused; deny patterns hide names; bounded reads and writes. 12 tests, including a real junction |
 | SQLite connection | Verdicts come from SQLite's own authorizer (tables touched, through views and triggers; kinds of action). One statement per call; PRAGMA, ATTACH, VACUUM, transactions and file functions never run; row and time limits. 10 tests |
@@ -110,13 +110,14 @@ Added under ADR 029 to 032 between 2026-12-02 and 2026-12-03. The product was re
 
 ## Test results
 
-Last run 2026-12-04 (`scripts/test.ps1`), Debug build, Windows 10 Pro 19045, .NET SDK 10.0.402, after the settings spinner, permission deletion, review notices and the removal of the typed digest. WSL was hung and the Docker engine was down on this PC, so the 30 tests that need them were skipped. The unit-test total scrolled out of the captured output and is not restated here; the last count seen, 261 on 2026-12-03, did not change because no unit test was touched.
+Last run 2026-12-04 (`scripts/test.ps1`), Debug build, Windows 10 Pro 19045, .NET SDK 10.0.402, after the settings spinner, permission deletion, review notices, the removal of the typed digest and pattern approvals. WSL was hung and the Docker engine was down on this PC, so the 30 tests that need them were skipped.
 
 | Suite | Tests | Result |
 |---|---|---|
-| PirateBrig.IntegrationTests | 567 | 537 passed, 30 skipped (WSL and Docker unavailable), none failed |
+| PirateBrig.UnitTests | 261 | all passed |
+| PirateBrig.IntegrationTests | 570 | 540 passed, 30 skipped (WSL and Docker unavailable), none failed |
 | PirateBrig.SecurityTests | 121 | all passed |
-| Portal front end (vitest) | 101 | all passed |
+| Portal front end (vitest) | 103 | all passed |
 
 The 2026-12-03 run, with WSL and Docker available, had 261 unit, 566 integration (none skipped), 121 security and 96 front-end tests, all passing.
 
