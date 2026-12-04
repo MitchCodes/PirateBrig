@@ -139,7 +139,7 @@ jobs:
           push: false
           tags: piratebrig:scan
           build-args: |
-            VERSION=${{ needs.version.outputs.version || steps.meta.outputs.version }}
+            PB_VERSION=${{ needs.version.outputs.version || steps.meta.outputs.version }}
             REVISION=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -169,7 +169,7 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
-            VERSION=${{ needs.version.outputs.version || steps.meta.outputs.version }}
+            PB_VERSION=${{ needs.version.outputs.version || steps.meta.outputs.version }}
             REVISION=${{ github.sha }}
           provenance: mode=max
           sbom: true

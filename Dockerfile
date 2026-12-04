@@ -31,10 +31,12 @@ COPY global.json Directory.Build.props Directory.Packages.props VERSION ./
 COPY src/ src/
 COPY --from=ui /src/src/PirateBrig.Portal/wwwroot src/PirateBrig.Portal/wwwroot
 # The release workflow passes the full X.Y.Z; a local build leaves it empty and gets MAJOR.MINOR.0 from the VERSION file.
-ARG VERSION=
+# Not named VERSION: an ARG is an environment variable inside RUN, and MSBuild reads the environment, so VERSION=sha-... became
+# the project's Version and restore failed without saying why.
+ARG PB_VERSION=
 # Locked restore: the committed packages.lock.json files decide the versions, so the image is built from what was reviewed.
 RUN set -eux; \
-    stamp=""; case "$VERSION" in [0-9]*.[0-9]*.[0-9]*) stamp="-p:Version=$VERSION";; esac; \
+    stamp=""; case "$PB_VERSION" in [0-9]*.[0-9]*.[0-9]*) stamp="-p:Version=$PB_VERSION";; esac; \
     for part in Broker:broker Mcp:mcp Cli:cli Portal:portal Gateway:gateway; do \
       project="${part%%:*}"; folder="${part##*:}"; \
       dotnet publish "src/PirateBrig.${project}/PirateBrig.${project}.csproj" -c Release -r linux-x64 --no-self-contained \
@@ -43,12 +45,12 @@ RUN set -eux; \
 
 # ---- the image
 FROM ${RUNTIME_IMAGE} AS runtime
-ARG VERSION=dev
+ARG PB_VERSION=dev
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="PirateBrig" \
       org.opencontainers.image.description="A permissioned gateway that lets AI agents use connections only through an MCP server, with human approval" \
       org.opencontainers.image.licenses="MIT" \
-      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.version="${PB_VERSION}" \
       org.opencontainers.image.revision="${REVISION}"
 
 # git: the Git connector runs it with a fixed argument list. openssl: the first-run self-signed gateway certificate. tini: PID 1.
