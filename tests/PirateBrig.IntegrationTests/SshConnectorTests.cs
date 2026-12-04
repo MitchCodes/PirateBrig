@@ -520,6 +520,40 @@ public class SshRuleTests
     }
 
     [Fact]
+    public async Task The_tool_descriptions_say_when_to_use_each_tool_and_that_none_of_them_runs_on_the_agents_own_machine()
+    {
+        var (b, _) = await ArrangeAsync();
+        await using var _b = b;
+        Assert.True((await Grant(b)).Ok);
+        await using var c = await b.AgentAsync();
+        var tools = (await c.SendAsync(IpcMethods.ToolsList, new { }, CancellationToken.None)).Result!.Value.GetProperty("tools").EnumerateArray()
+            .ToDictionary(t => t.GetProperty("name").GetString()!, t => t.GetProperty("description").GetString()!);
+
+        // The command tool says where it runs, what to do for local work, and where to look first.
+        Assert.Contains("never runs on the machine you are running on", tools["ssh_exec"]);
+        Assert.Contains("localhost", tools["ssh_exec"]);
+        Assert.Contains("your own shell tool", tools["ssh_exec"]);
+        Assert.Contains("ssh_rules", tools["ssh_exec"]);
+
+        // Each fixed tool says when to call it, and what it does not do.
+        Assert.Contains("first", tools["connections_list"]);
+        Assert.Contains("approval_required", tools["approval_request"]);
+        Assert.Contains("requestId", tools["approval_wait"]);
+        Assert.Contains("without waiting", tools["approval_status"]);
+        Assert.Contains("before ssh_exec", tools["ssh_rules"]);
+        Assert.Contains("not a way to run a command", tools["ssh_rules"]);
+
+        // Every tool generated from a connection repeats that it acts on the connection's system, so it cannot be missed.
+        Assert.All(tools.Where(t => t.Key.StartsWith("ssh_exec", StringComparison.Ordinal)), t => Assert.Contains("does not act on the machine you are running on", t.Value));
+
+        // The server's own instructions say the same thing before any tool is read.
+        var instructions = PirateBrig.McpBridge.ServerDescription.Instructions;
+        Assert.Contains("never on the machine you are running on", instructions);
+        Assert.Contains("localhost", instructions);
+        Assert.Contains("ssh_rules", instructions);
+    }
+
+    [Fact]
     public async Task The_ssh_rules_tool_takes_a_connection_id_and_nothing_else()
     {
         var (b, _) = await ArrangeAsync();

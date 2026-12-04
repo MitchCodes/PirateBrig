@@ -122,7 +122,7 @@ public sealed class SshConnector(ISshCommandRunner runner) : IConnector, IRememb
 
     public IReadOnlyList<OperationDef> Operations { get; } =
     [
-        new("exec", "Run a command", "Run one command on the host. Send the command as argv: an array of words, the program first. Pipes, redirection and substitution are not available unless the connection grants raw shell, in which case send 'shell' with the text instead.",
+        new("exec", "Run a command", "Run one command on the remote host of the SSH connection you name, over SSH. It never runs on the machine you are running on: for anything on your own machine, localhost or this computer, use your own shell tool instead. Use it only when the task is about that remote host. If you are unsure a command is allowed, call ssh_rules first. Send the command as argv: an array of words, the program first. Pipes, redirection and substitution are not available unless the connection grants raw shell, in which case send 'shell' with the text instead.",
             Schema.Element(Schema.Obj([], ("argv", Schema.Arr(Schema.Str(SshCommandRules.MaxWordLength, min: 0), SshCommandRules.MaxWords, 1, description: "The program and its arguments, one word per element.")),
                 ("shell", Schema.Str(SshCommandRules.MaxRenderedLength, "Raw shell text. Only when raw shell is granted.")), ("timeoutSeconds", Schema.Int(1, 600)))), Risk.Unbounded, false),
     ];
