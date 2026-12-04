@@ -20,7 +20,7 @@ dotnet build PirateBrig.slnx -c Debug
 powershell -ExecutionPolicy Bypass -File scripts/test.ps1
 ```
 
-Run `npm ci` once in `src/PirateBrig.Portal/ui` so the script also runs the front end's tests. The Linux code paths are exercised by `tests/PirateBrig.LinuxHarness`, and the container by `docker build` and the smoke checks in `.github/workflows/ci.yml`.
+Run `npm ci` once in `src/PirateBrig.Portal/ui` so the script also runs the front end's tests. The Linux code paths are exercised by `tests/PirateBrig.LinuxHarness`, and the container by `docker build` and the smoke checks in `.github/workflows/ci.yml`. After changing `deploy/docker/entrypoint.sh`, also run `scripts/test-docker-stale-run.sh <image> fixed` (it uses disposable volumes and its own project name).
 
 Package versions live in `Directory.Packages.props`; pin to the .NET 10 line and keep `packages.lock.json` files committed. Dependencies are kept few: say why a new one is needed, and note its license.
 

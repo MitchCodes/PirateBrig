@@ -105,6 +105,7 @@ docker compose down                            # keeps the volumes
 | the portal says 400 or 403 | you are not at `http://127.0.0.1:<port>/` or `localhost`, or you reached it through something that changes the Host header |
 | the page loads but the broker is "not reachable" | the broker stopped or is still starting; the health check shows `docker ps` as healthy once it answers |
 | a client cannot connect over HTTPS | the name is not in `PIRATEBRIG_ALLOWED_HOSTS`, or the client does not trust the self-signed certificate |
+| the container stops at start with "cannot remove stale sockets" | `/run` is not the compose file's tmpfs and holds an entry in `/run/piratebrig` that the broker's account cannot delete; remove the entry named in the line above, or use the tmpfs |
 | `docker exec ... piratebrig-mcp` exits with code 4 | the agent was not enrolled, or the name differs |
 
 ## What is verified

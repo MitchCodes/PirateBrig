@@ -61,7 +61,13 @@ prepare /etc/piratebrig-gateway "root:$GATEWAY_G" 0750
 
 # Sockets and generated settings live in memory-backed or throw-away space and are rebuilt at every start.
 install -d -o "$BROKER" -g "$BROKER_G" -m 0755 /run/piratebrig
-rm -f /run/piratebrig/*.sock
+# A hard stop (docker kill, the out-of-memory killer) leaves the broker's sockets behind, and they stay if /run outlives the
+# container. The directory belongs to the broker and root has no CAP_DAC_OVERRIDE here, so root cannot delete from it: remove
+# them as the broker's own account, with the same restrictions the programs get. The glob expands in that account's shell.
+# A failure stops the start with a message; it is never ignored.
+setpriv --reuid "$BROKER" --regid "$BROKER_G" --clear-groups --no-new-privs --bounding-set=-all \
+  sh -c 'rm -f -- /run/piratebrig/*.sock' \
+  || die "cannot remove stale sockets in /run/piratebrig (see the rm message above). The folder must be writable by uid $BROKER; /run is a tmpfs in docker-compose.yml. If you mounted something else there, remove the entry named above, or use the tmpfs."
 install -d -o root -g root -m 0755 /run/piratebrig-conf
 
 # ---- generated settings
