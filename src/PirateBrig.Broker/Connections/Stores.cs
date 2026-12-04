@@ -220,6 +220,17 @@ public sealed class GrantStore(Database database, TimeProvider clock)
         if (n > 0) InventoryStore.Bump(db, "policy_version");
         return n > 0;
     });
+
+    /// <summary>
+    /// Removes a grant for good, so it no longer shows in any list. An active grant stops working at once, like a revoked one; the
+    /// audit trail keeps the record of the calls it allowed. Returns false when there is no such grant.
+    /// </summary>
+    public bool Delete(string id) => database.Write(db =>
+    {
+        var n = db.Exec("DELETE FROM grants WHERE id=$i", ("$i", id));
+        if (n > 0) InventoryStore.Bump(db, "policy_version");
+        return n > 0;
+    });
 }
 
 public enum DecisionKind { NoGrant, Deny, Allow, Ask }

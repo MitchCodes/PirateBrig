@@ -84,7 +84,6 @@ export async function loadInventory(): Promise<ApiResult<Inventory>> {
 
 // ---------- constants ----------
 
-export const DIGEST_CONFIRM = /^[0-9a-f]{12}$/;
 export const PASSWORD_MIN = 12;
 export const LOG_SOURCES = ["system", "container", "service"] as const;
 export const FINGERPRINT = /^SHA256:[A-Za-z0-9+/]{43}$/;

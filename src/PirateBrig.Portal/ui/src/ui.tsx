@@ -53,18 +53,19 @@ export function useRoute(): [string[], (path: string) => void] {
 
 // ---------- toasts ----------
 
-type Toast = { id: number; ok: boolean; text: string };
-const ToastContext = createContext<(ok: boolean, text: string) => void>(() => {});
+type ToastOptions = { action?: { label: string; onClick: () => void }; seconds?: number };
+type Toast = { id: number; ok: boolean; text: string; action?: ToastOptions["action"] };
+const ToastContext = createContext<(ok: boolean, text: string, options?: ToastOptions) => void>(() => {});
 export const useToast = () => useContext(ToastContext);
 
 export function ToastHost({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const next = useRef(1);
-  const push = useCallback((ok: boolean, text: string) => {
+  const push = useCallback((ok: boolean, text: string, options?: ToastOptions) => {
     const id = next.current++;
-    setToasts(t => [...t.slice(-3), { id, ok, text }]);
+    setToasts(t => [...t.slice(-3), { id, ok, text, action: options?.action }]);
     // Failures stay until dismissed; confirmations clear themselves.
-    if (ok) setTimeout(() => setToasts(t => t.filter(x => x.id !== id)), 4000);
+    if (ok) setTimeout(() => setToasts(t => t.filter(x => x.id !== id)), (options?.seconds ?? 4) * 1000);
   }, []);
   return (
     <ToastContext.Provider value={push}>
@@ -73,6 +74,7 @@ export function ToastHost({ children }: { children: ReactNode }) {
         {toasts.map(t => (
           <div key={t.id} className={"toast " + (t.ok ? "ok" : "bad")} role="status">
             <span>{t.text}</span>
+            {t.action && <button className="btn secondary small" onClick={() => { t.action!.onClick(); setToasts(x => x.filter(y => y.id !== t.id)); }}>{t.action.label}</button>}
             <button className="btn ghost small" aria-label="Dismiss" onClick={() => setToasts(x => x.filter(y => y.id !== t.id))}>×</button>
           </div>
         ))}
@@ -81,19 +83,28 @@ export function ToastHost({ children }: { children: ReactNode }) {
   );
 }
 
-/** Runs one request, reports the outcome as a toast, and exposes "busy" for disabling buttons. */
+/** A small turning ring for a button or a line that is waiting on the broker. */
+export function Spinner({ label }: { label?: string }) {
+  return <span className="spinner" role="progressbar" aria-label={label ?? "Working"} />;
+}
+
+/**
+ * Runs one request, reports the outcome as a toast, and exposes "busy" for disabling buttons. "busy" stays on until the follow-up
+ * (usually a reload) has finished too, and "running" names what is in progress so a button can say "Saving…".
+ */
 export function useAction() {
   const toast = useToast();
-  const [busy, setBusy] = useState(false);
+  const [running, setRunning] = useState<string | null>(null);
   const run = useCallback(async <T,>(what: string, action: () => Promise<ApiResult<T>>, after?: (data: T) => void | Promise<void>) => {
-    setBusy(true);
-    const r = await action();
-    setBusy(false);
-    if (r.ok) { toast(true, what + ": done."); await after?.(r.data); }
-    else toast(false, `${what}: ${describe(r)}`);
-    return r;
+    setRunning(what);
+    try {
+      const r = await action();
+      if (r.ok) { toast(true, what + ": done."); await after?.(r.data); }
+      else toast(false, `${what}: ${describe(r)}`);
+      return r;
+    } finally { setRunning(null); }
   }, [toast]);
-  return { run, busy };
+  return { run, busy: running !== null, running };
 }
 
 /** Loads one API path into state. "enabled" lets a page skip the request until it makes sense. */

@@ -78,7 +78,7 @@ A new agent sees no tools: tools appear only for operations it has been granted.
 
 ## 6. Approving changes
 
-The AI cannot change anything by itself. When you ask it to restart something, it writes a plan. The plan appears under **Approvals**, with a count in the sidebar. Open it, read the exact document, type the first 12 characters of its digest, and approve. The approval works once.
+The AI cannot change anything by itself. When you ask it to restart something, it writes a plan. The plan appears under **Approvals**, with a count in the sidebar. A notice also appears when a new one arrives. Open it, read the exact document, and approve. The approval works once and covers exactly what you read.
 
 Before any change can be planned you need a maintenance window (on the same page) and an AI identity with operator access on that connection. **Emergency stop**, top right, withdraws waiting approvals and blocks new ones until you resume.
 

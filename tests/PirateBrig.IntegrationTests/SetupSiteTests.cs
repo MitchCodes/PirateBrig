@@ -221,7 +221,7 @@ public sealed class SetupSiteTests
     }
 
     [Fact]
-    public async Task In_development_mode_a_synthetic_plan_is_approved_only_with_the_typed_digest()
+    public async Task In_development_mode_a_synthetic_plan_is_approved_only_with_the_digest_of_the_plan_that_was_shown()
     {
         await using var b = Maint.Arrange();
         await using var site = await StartAsync(b.Options.AdminPipeName);
@@ -231,12 +231,14 @@ public sealed class SetupSiteTests
         var digest = shown.Body.GetProperty("digest").GetString()!;
         Assert.Contains("nativeSubject", shown.Body.GetProperty("canonical").GetString());
 
-        Assert.Equal(HttpStatusCode.BadRequest, (await site.PostAsync($"/api/plans/{planId}/approve", new { confirm = "000000000000" })).Status);
-        Assert.Equal(HttpStatusCode.BadRequest, (await site.PostAsync($"/api/plans/{planId}/approve", new { confirm = "" })).Status);
-        Assert.Equal(HttpStatusCode.BadRequest, (await site.PostAsync($"/api/plans/{planId}/approve", new { confirm = digest[7..15] })).Status);
+        // Nothing is typed, but a decision that names no digest, a short one or another plan's is refused.
+        Assert.Equal(HttpStatusCode.BadRequest, (await site.PostAsync($"/api/plans/{planId}/approve", new { digest = "sha256:" + new string('0', 64) })).Status);
+        Assert.Equal(HttpStatusCode.BadRequest, (await site.PostAsync($"/api/plans/{planId}/approve", new { digest = "" })).Status);
+        Assert.Equal(HttpStatusCode.BadRequest, (await site.PostAsync($"/api/plans/{planId}/approve", new { })).Status);
+        Assert.Equal(HttpStatusCode.BadRequest, (await site.PostAsync($"/api/plans/{planId}/approve", new { digest = digest[..19] })).Status);
         Assert.Equal("awaiting_approval", Maint.Module(b).Store.GetPlan(planId)!.State);
 
-        Assert.Equal(HttpStatusCode.OK, (await site.PostAsync($"/api/plans/{planId}/approve", new { confirm = digest[7..19] })).Status);
+        Assert.Equal(HttpStatusCode.OK, (await site.PostAsync($"/api/plans/{planId}/approve", new { digest })).Status);
         var op = Maint.OperationId(await Maint.ExecuteAsync(b, planId));
         Assert.Equal("succeeded", Maint.State(await Maint.WaitAsync(b, op)));
         Assert.Contains(op, (await site.GetAsync("/api/operations")).Body.GetRawText());
@@ -254,7 +256,7 @@ public sealed class SetupSiteTests
 
         var planId = await Maint.PlanAsync(b);
         var digest = (await site.GetAsync("/api/plans/" + planId)).Body.GetProperty("digest").GetString()!;
-        var approve = await site.PostAsync($"/api/plans/{planId}/approve", new { confirm = digest[7..19] });
+        var approve = await site.PostAsync($"/api/plans/{planId}/approve", new { digest });
         Assert.Equal(HttpStatusCode.Forbidden, approve.Status);
         Assert.Equal(ErrorCodes.PolicyDenied, approve.Body.GetProperty("error").GetProperty("code").GetString());
         Assert.Equal("awaiting_approval", Maint.Module(b).Store.GetPlan(planId)!.State);
@@ -667,7 +669,7 @@ public sealed class SetupSiteTests
         var tester = await site.PostAsync("/api/gateway/connections/store/check", new { operation = "write", arguments = new { key = "secret", value = "x" } });
         Assert.Equal("blocked", tester.Body.GetProperty("verdict").GetString());
 
-        // The agent, enrolled by token, asks to delete (destructive): the portal needs the typed digest to approve.
+        // The agent, enrolled by token, asks to delete (destructive): the approval must name the digest of the request that was shown.
         await using (var agent = await b.AgentRawAsync())
         {
             agent.ClientToken = token;
@@ -676,9 +678,9 @@ public sealed class SetupSiteTests
             var shown = await site.GetAsync("/api/approvals/" + id);
             Assert.True(shown.Body.GetProperty("digestRequired").GetBoolean());
             var digest = shown.Body.GetProperty("approval").GetProperty("digest").GetString()!;
-            Assert.Equal(HttpStatusCode.BadRequest, (await site.PostAsync($"/api/approvals/{id}/decide", new { approve = true, scope = "once", confirm = "000000000000" })).Status);
+            Assert.Equal(HttpStatusCode.BadRequest, (await site.PostAsync($"/api/approvals/{id}/decide", new { approve = true, scope = "once", digest = "sha256:" + new string('0', 64) })).Status);
             Assert.Equal(HttpStatusCode.BadRequest, (await site.PostAsync($"/api/approvals/{id}/decide", new { approve = true, scope = "once" })).Status);
-            Assert.Equal(HttpStatusCode.OK, (await site.PostAsync($"/api/approvals/{id}/decide", new { approve = true, scope = "once", confirm = digest[7..19] })).Status);
+            Assert.Equal(HttpStatusCode.OK, (await site.PostAsync($"/api/approvals/{id}/decide", new { approve = true, scope = "once", digest })).Status);
             var ran = await TestBroker.CallAsync(agent, "approval_wait", $$"""{"requestId":"{{id}}","timeoutSeconds":5}""");
             Assert.Equal("done", ran.Result!.Value.GetProperty("data").GetProperty("status").GetString());
         }
@@ -686,6 +688,11 @@ public sealed class SetupSiteTests
         // Revoking the grant and deleting the connection (off first).
         var grants = (await site.GetAsync("/api/grants?connectionId=store")).Body.GetProperty("grants").EnumerateArray().Select(g => g.GetProperty("id").GetString()!).ToArray();
         foreach (var g in grants) Assert.Equal(HttpStatusCode.OK, (await site.PostAsync($"/api/grants/{g}/revoke", new { })).Status);
+        // A revoked permission can be deleted so it is not listed any more, even with the ended ones shown.
+        var deleted = await site.SendAsync(HttpMethod.Delete, "/api/grants/" + grants[0]);
+        Assert.Equal(HttpStatusCode.OK, deleted.Status);
+        Assert.True(deleted.Body.GetProperty("deleted").GetBoolean());
+        Assert.DoesNotContain(grants[0], (await site.GetAsync("/api/grants?connectionId=store")).Body.GetRawText());
         Assert.Equal(HttpStatusCode.BadRequest, (await site.SendAsync(HttpMethod.Delete, "/api/gateway/connections/store")).Status);
         Assert.Equal(HttpStatusCode.OK, (await site.PostAsync("/api/gateway/connections/store/enabled", new { enabled = false })).Status);
         Assert.Equal(HttpStatusCode.OK, (await site.SendAsync(HttpMethod.Delete, "/api/gateway/connections/store")).Status);

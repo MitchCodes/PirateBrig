@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { loadInventory, when, actor, isAdminRead, type ApprovalRow, type AuditEvent, type BrokerStatus, type Connection, type GatewayConnection, type GrantRow, type Plan, type Principal, type Token } from "../api";
 import { Badge, Card, Icon, PageHeader, Stat, useLoad } from "../ui";
 
-export function OverviewPage({ go, status }: { go: (path: string) => void; status: BrokerStatus | null }) {
+export function OverviewPage({ go, status, reviewTick }: { go: (path: string) => void; status: BrokerStatus | null; reviewTick?: number }) {
   const [hosts, setHosts] = useState<Connection[] | null>(null);
   const connections = useLoad<GatewayConnection[]>("/gateway/connections", d => d.connections ?? [], []);
   const grants = useLoad<GrantRow[]>("/grants", d => d.grants ?? [], []);
@@ -12,6 +12,8 @@ export function OverviewPage({ go, status }: { go: (path: string) => void; statu
   const principals = useLoad<Principal[]>("/principals", d => d.principals ?? [], []);
   const plans = useLoad<Plan[]>("/plans", d => d.plans ?? [], []);
   const audit = useLoad<AuditEvent[]>("/audit", d => d.events ?? [], []);
+  // A new request arrived (or one was decided elsewhere): load the lists that show it again.
+  useEffect(() => { if (reviewTick) { void requests.reload(); void plans.reload(); void audit.reload(); } }, [reviewTick]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { void loadInventory().then(r => setHosts(r.ok ? r.data.resources : [])); }, []);
 
   const waiting = requests.data.length + plans.data.filter(p => p.state === "awaiting_approval").length;

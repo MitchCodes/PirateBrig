@@ -101,7 +101,7 @@ public sealed record GrantRequest(string PrincipalId, string Role, string Resour
 public sealed record CredentialRequest(string Reference, string Kind, string Username, string Secret);
 public sealed record LogPolicyRequest(string ResourceId, string Source, bool Enabled);
 public sealed record WindowRequest(string Id, string ResourceSelector, string Timezone, IReadOnlyList<string> Days, string Start, string End);
-public sealed record ApproveRequest(string Confirm);
+public sealed record ApproveRequest(string? Digest = null);
 public sealed record ProbeRequest(string Address, int Port = 22);
 public sealed record TokenRequest(string PrincipalId, string Label, int? ExpiresInDays = null);
 public sealed record ReconcileRequest(string Outcome);
@@ -112,7 +112,7 @@ public sealed record NewGrantRequest(string PrincipalId, string ConnectionId, st
 public sealed record OAuthStartRequest(string Id);
 public sealed record OAuthCompleteRequest(string State, string Code);
 public sealed record ChatChannelRequest(bool Enabled, string Channel, string? BotToken = null, string? AppToken = null, IReadOnlyList<string>? Approvers = null, string? MaxRisk = null);
-public sealed record DecideRequest(bool Approve, string Scope = "once", int? Hours = null, string? Confirm = null);
+public sealed record DecideRequest(bool Approve, string Scope = "once", int? Hours = null, string? Digest = null);
 public sealed record EnrollRequest(string Name, int? ExpiresInDays = null);
 public sealed record EmergencyRequest(bool Engaged);
 public sealed record PasswordRequest(string Password);
@@ -334,28 +334,14 @@ public static class SetupApp
         api.MapGet("/grants", (string? principalId, string? connectionId, CancellationToken ct) => broker.CallAsync("admin.grants.list", new { principalId, connectionId }, ct));
         api.MapPost("/grants", (NewGrantRequest r, CancellationToken ct) => broker.CallAsync("admin.grants.add", new { principalId = r.PrincipalId, connectionId = r.ConnectionId, operation = r.Operation, mode = r.Mode, allowAll = r.AllowAll, rawShell = r.RawShell, hours = r.Hours, note = r.Note }, ct));
         api.MapPost("/grants/{id}/revoke", (string id, CancellationToken ct) => broker.CallAsync("admin.grants.revoke", new { id }, ct));
+        api.MapDelete("/grants/{id}", (string id, CancellationToken ct) => broker.CallAsync("admin.grants.delete", new { id }, ct));
 
-        // ---- approval requests from agents. The broker decides who may approve; this site adds the typed digest for risky ones.
+        // ---- approval requests from agents. The broker decides who may approve. The page sends the digest of the request it showed;
+        // the broker refuses it for anything destructive unless it is the digest of the request as it is now, so what is approved is what was on screen.
         api.MapGet("/approvals", (string? state, CancellationToken ct) => broker.CallAsync("admin.approvals.list", new { state }, ct));
         api.MapGet("/approvals/{id}", (string id, CancellationToken ct) => broker.CallAsync("admin.approvals.get", new { id }, ct));
-        api.MapPost("/approvals/{id}/decide", async (string id, DecideRequest r, CancellationToken ct) =>
-        {
-            string? digest = null;
-            if (r.Approve)
-            {
-                var shown = await broker.SendAsync("admin.approvals.get", new { id }, ct);
-                if (shown is not { Ok: true, Result: { } detail }) return broker.ToResult(shown);
-                if (detail.GetProperty("digestRequired").GetBoolean())
-                {
-                    var full = detail.GetProperty("approval").GetProperty("digest").GetString() ?? "";
-                    var hex = full.StartsWith("sha256:", StringComparison.Ordinal) ? full[7..] : full;
-                    if (hex.Length < 12 || !CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(r.Confirm ?? ""), Encoding.ASCII.GetBytes(hex[..12])))
-                        return Fail(400, ErrorCodes.InvalidArgument, "The digest confirmation did not match. Nothing was approved.");
-                    digest = full;
-                }
-            }
-            return await broker.CallAsync("admin.approvals.decide", new { id, approve = r.Approve, scope = r.Scope, hours = r.Hours, digest }, ct);
-        });
+        api.MapPost("/approvals/{id}/decide", (string id, DecideRequest r, CancellationToken ct) =>
+            broker.CallAsync("admin.approvals.decide", new { id, approve = r.Approve, scope = r.Scope, hours = r.Hours, digest = r.Approve ? r.Digest : null }, ct));
 
         // ---- Slack and Discord as places to approve (ADR 031). Bot tokens travel to the broker once and are never returned.
         api.MapGet("/chat", (CancellationToken ct) => broker.CallAsync("admin.chat.get", new { }, ct));
@@ -430,16 +416,14 @@ public static class SetupApp
         api.MapGet("/operations/{id}", (string id, CancellationToken ct) => broker.CallAsync("admin.operation.show", new { operationId = id }, ct));
         api.MapGet("/audit", (string? since, CancellationToken ct) => broker.CallAsync("admin.audit.export", new { since = since ?? DateTimeOffset.UtcNow.AddDays(-1).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'"), limit = 200 }, ct));
 
-        // ---- maintenance decisions. The broker enforces who may decide; this site adds the typed digest.
+        // ---- maintenance decisions. The broker enforces who may decide. The page sends the digest of the plan it showed, and the plan must still have it.
         api.MapPost("/plans/{id}/approve", async (string id, ApproveRequest r, CancellationToken ct) =>
         {
             var shown = await broker.SendAsync("admin.plan.show", new { planId = id }, ct);
             if (shown is not { Ok: true, Result: { } plan }) return broker.ToResult(shown);
             var digest = plan.GetProperty("digest").GetString() ?? "";
-            var hex = digest.StartsWith("sha256:", StringComparison.Ordinal) ? digest[7..] : digest;
-            // Same rule as the CLI: the person approving types twelve characters of the digest of the plan they reviewed.
-            if (hex.Length < 12 || !CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(r.Confirm ?? ""), Encoding.ASCII.GetBytes(hex[..12])))
-                return Fail(400, ErrorCodes.InvalidArgument, "The digest confirmation did not match. Nothing was approved.");
+            if (digest.Length == 0 || !CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(r.Digest ?? ""), Encoding.ASCII.GetBytes(digest)))
+                return Fail(400, ErrorCodes.InvalidArgument, "The plan is not the one that was on screen. Nothing was approved.");
             return await broker.CallAsync("admin.plan.approve", new { planId = id, digest }, ct);
         });
         api.MapPost("/plans/{id}/reject", (string id, CancellationToken ct) => broker.CallAsync("admin.plan.reject", new { planId = id }, ct));

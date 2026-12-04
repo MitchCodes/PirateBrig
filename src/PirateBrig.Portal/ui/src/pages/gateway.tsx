@@ -6,7 +6,7 @@ import {
 } from "../api";
 import { FORMS, configFromValues, defaultValues, missing, secretFromValues, valuesFromConfig } from "../forms";
 import { SpecFields, type FormState } from "./connectorForm";
-import { Badge, Callout, Card, Check, Confirm, Empty, Field, Icon, PageHeader, Tabs, useAction, useLoad, useToast, type Tone } from "../ui";
+import { Badge, Callout, Card, Check, Confirm, Empty, Field, Icon, PageHeader, Spinner, Tabs, useAction, useLoad, useToast, type Tone } from "../ui";
 
 type Go = (path: string) => void;
 
@@ -352,6 +352,9 @@ function Permissions({ connection, info }: { connection: GatewayConnection; info
   const add = (over: Partial<{ operation: string; mode: string; allowAll: boolean; rawShell: boolean; hours: number | null }> = {}) =>
     act.run("Add permission", () => post("/grants", { principalId: chosen, connectionId: connection.id, operation, mode, allowAll, rawShell: allowAll && rawShell, hours: duration ? Number(duration) : null, ...over }), grants.reload);
   const shown = grants.data.filter(g => showEnded || g.active);
+  // Deleting removes the permission from the list for good. An ended or revoked one goes at once; one still in effect asks first, because the agent loses it immediately.
+  const [deleting, setDeleting] = useState<GrantRow | null>(null);
+  const remove = (g: GrantRow) => act.run("Delete permission", () => del(`/grants/${g.id}`), async () => { setDeleting(null); await grants.reload(); });
 
   return (
     <>
@@ -365,12 +368,18 @@ function Permissions({ connection, info }: { connection: GatewayConnection; info
                 <td>{g.operation === "*" ? "all operations" : info.operations.find(o => o.name === g.operation)?.title ?? g.operation}</td>
                 <td>{g.mode === "deny" ? <Badge tone="bad">refused</Badge> : g.mode === "ask" ? <Badge tone="info">asks you first</Badge> : g.allowAll ? <Badge tone="warn">{g.rawShell ? "unrestricted, raw shell" : "unrestricted"}</Badge> : <Badge tone="ok">allowed within the rules</Badge>}</td>
                 <td>{g.active ? remaining(g.expiresAt) : g.revokedAt ? "revoked" : "ended"}</td>
-                <td>{g.active && <button className="btn ghost small" disabled={act.busy} onClick={() => act.run("Revoke", () => post(`/grants/${g.id}/revoke`), grants.reload)}>Revoke</button>}</td>
+                <td><div className="actions">
+                  {g.active && <button className="btn ghost small" disabled={act.busy} onClick={() => act.run("Revoke", () => post(`/grants/${g.id}/revoke`), grants.reload)}>Revoke</button>}
+                  <button className="btn ghost small" disabled={act.busy} aria-label={`Delete permission ${g.id}`} onClick={() => g.active ? setDeleting(g) : remove(g)}><Icon name="trash" size={14} /> Delete</button></div>
+                </td>
               </tr>
             ))}</tbody>
           </table>
         )}
         <Check checked={showEnded} onChange={setShowEnded}>Show ended and revoked permissions</Check>
+        {deleting && <Confirm title="Delete this permission?" confirmLabel="Delete" danger busy={act.busy} onCancel={() => setDeleting(null)} onConfirm={() => void remove(deleting)}>
+          <p><code>{deleting.principalId}</code> loses it at once and it will no longer be listed. The audit history is kept.</p>
+        </Confirm>}
         {shown.some(unrestricted) && <Callout tone="warn" title="Unrestricted access is active">Anything this connection's blocked rules do not refuse runs without asking you. Blocked rules still apply.</Callout>}
       </Card>
 
@@ -422,7 +431,7 @@ function Settings({ connection, config, info, onSaved }: { connection: GatewayCo
       <Field label="Name"><input aria-label="Name" value={name} onChange={e => setName(e.target.value)} /></Field>
       <Fields info={info} d={d} set={setD} editing />
       <p className="muted small">Saving counts as a change: any approval that was waiting for the earlier version is cancelled.</p>
-      <div className="row"><button className="btn primary" disabled={act.busy || !!why} onClick={save}>Save</button>{why && <span className="muted small">{why}</span>}</div>
+      <div className="row"><button className="btn primary" disabled={act.busy || !!why} onClick={save}>{act.running === "Save" ? <><Spinner label="Saving" />Saving…</> : "Save"}</button>{why && <span className="muted small">{why}</span>}</div>
     </Card>
   );
 }

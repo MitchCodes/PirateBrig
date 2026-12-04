@@ -1,6 +1,6 @@
 // Approvals and operations, maintenance windows, scheduled checks and the audit view.
 import { useEffect, useState } from "react";
-import { del, get, post, loadInventory, when, actor, isAdminRead, remaining, riskLabel, DIGEST_CONFIRM, type ApprovalDetail, type ApprovalRow, type AuditEvent, type BrokerStatus, type Connection, type Operation, type Plan, type PlanDetail } from "../api";
+import { del, get, post, loadInventory, when, actor, isAdminRead, remaining, riskLabel, type ApprovalDetail, type ApprovalRow, type AuditEvent, type BrokerStatus, type Connection, type Operation, type Plan, type PlanDetail } from "../api";
 import { Badge, Callout, Card, Confirm, Empty, Field, Icon, PageHeader, useAction, useLoad, type Tone } from "../ui";
 
 const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
@@ -15,22 +15,21 @@ function stopEngaged(status: BrokerStatus | null) {
 }
 
 /** Requests an agent made for something it is not allowed to do outright. Nothing runs until a person decides here. */
-function AgentRequests({ engaged, onChanged }: { engaged: boolean; onChanged: () => Promise<void> }) {
+function AgentRequests({ engaged, onChanged, refreshKey }: { engaged: boolean; onChanged: () => Promise<void>; refreshKey?: number }) {
   const act = useAction();
   const list = useLoad<ApprovalRow[]>("/approvals?state=pending", d => d.approvals ?? [], []);
   const [open, setOpen] = useState<ApprovalDetail | null>(null);
-  const [confirm, setConfirm] = useState("");
   const [hours, setHours] = useState("2");
   const reload = list.reload;
   useEffect(() => { const t = setInterval(() => { void reload(); }, 10000); return () => clearInterval(t); }, [reload]);
+  // The app noticed a new request: show it now instead of at the next tick.
+  useEffect(() => { if (refreshKey) void reload(); }, [refreshKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function review(id: string) {
     const r = await get<ApprovalDetail>(`/approvals/${id}`);
-    if (r.ok) { setOpen(r.data); setConfirm(""); }
+    if (r.ok) setOpen(r.data);
   }
-  const decide = (approve: boolean, scope: string, label: string) => open && act.run(label, () => post(`/approvals/${open.approval.id}/decide`, { approve, scope, hours: scope === "hours" ? Number(hours) : null, confirm: confirm || null }), async () => { setOpen(null); await reload(); await onChanged(); });
-  const needDigest = !!open?.digestRequired;
-  const digestOk = !needDigest || DIGEST_CONFIRM.test(confirm);
+  const decide = (approve: boolean, scope: string, label: string) => open && act.run(label, () => post(`/approvals/${open.approval.id}/decide`, { approve, scope, hours: scope === "hours" ? Number(hours) : null, digest: approve ? open.approval.digest : null }), async () => { setOpen(null); await reload(); await onChanged(); });
 
   return (
     <>
@@ -59,12 +58,12 @@ function AgentRequests({ engaged, onChanged }: { engaged: boolean; onChanged: ()
           </dl>
           <p>The exact arguments the agent sent, which is what will run if you approve:</p>
           <pre>{JSON.stringify(open.arguments, null, 2)}</pre>
-          {needDigest && <Field label="Type the first 12 characters after “sha256:” to approve" hint={`This request can change or destroy things. Digest: ${open.approval.digest}`}><input aria-label="Digest confirmation" value={confirm} onChange={e => setConfirm(e.target.value.trim())} maxLength={12} autoComplete="off" /></Field>}
+          {open.digestRequired && <Callout tone="warn" title="This request can change or destroy things">Read the arguments above before you approve. Your approval is tied to this exact request (<code>{open.approval.digest.slice(0, 19)}…</code>): if it changed in the meantime, nothing is approved.</Callout>}
           {engaged && <Callout tone="danger">The emergency stop is engaged, so nothing can be approved.</Callout>}
           <div className="row wrap">
-            <button className="btn primary" disabled={act.busy || engaged || !digestOk} onClick={() => decide(true, "once", "Approve")}>Approve once</button>
-            {open.remember && <button className="btn secondary" disabled={act.busy || engaged || !digestOk} onClick={() => decide(true, "remember", "Approve and remember")}>Always allow exactly this</button>}
-            <span className="inline-field"><button className="btn secondary" disabled={act.busy || engaged || !digestOk || !(Number(hours) >= 1 && Number(hours) <= 72)} onClick={() => decide(true, "hours", "Approve for hours")}>Allow this agent anything on this connection for</button><input aria-label="Hours" inputMode="numeric" value={hours} onChange={e => setHours(e.target.value)} /> h</span>
+            <button className="btn primary" disabled={act.busy || engaged} onClick={() => decide(true, "once", "Approve")}>Approve once</button>
+            {open.remember && <button className="btn secondary" disabled={act.busy || engaged} onClick={() => decide(true, "remember", "Approve and remember")}>Always allow exactly this</button>}
+            <span className="inline-field"><button className="btn secondary" disabled={act.busy || engaged || !(Number(hours) >= 1 && Number(hours) <= 72)} onClick={() => decide(true, "hours", "Approve for hours")}>Allow this agent anything on this connection for</button><input aria-label="Hours" inputMode="numeric" value={hours} onChange={e => setHours(e.target.value)} /> h</span>
             <button className="btn secondary" disabled={act.busy} onClick={() => decide(false, "deny", "Deny")}>Deny</button>
           </div>
           <p className="muted small">Approving covers this one request, exactly as shown. Blocked rules still apply afterwards, and a change to the connection cancels the request.</p>
@@ -74,17 +73,17 @@ function AgentRequests({ engaged, onChanged }: { engaged: boolean; onChanged: ()
   );
 }
 
-export function ApprovalsPage({ status, refresh }: { status: BrokerStatus | null; refresh: () => Promise<void> }) {
+export function ApprovalsPage({ status, refresh, reviewTick }: { status: BrokerStatus | null; refresh: () => Promise<void>; reviewTick?: number }) {
   const act = useAction();
   const plans = useLoad<Plan[]>("/plans", d => d.plans ?? [], []);
   const operations = useLoad<Operation[]>("/operations", d => d.operations ?? [], []);
   const windows = useLoad<{ id: string; resourceSelector: string; timeZone: string; days: string[]; startMinute: number; endMinute: number }[]>("/windows", d => d.windows ?? [], []);
   const [selected, setSelected] = useState<PlanDetail | null>(null);
-  const [confirm, setConfirm] = useState("");
   const [win, setWin] = useState(EMPTY_WINDOW);
   const [reconciling, setReconciling] = useState<Operation | null>(null);
   const [stopping, setStopping] = useState(false);
   const reload = async () => { await plans.reload(); await operations.reload(); await windows.reload(); await refresh(); };
+  useEffect(() => { if (reviewTick) void plans.reload(); }, [reviewTick]); // eslint-disable-line react-hooks/exhaustive-deps
   const clock = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
   const toggleDay = (d: string) => setWin({ ...win, days: win.days.includes(d) ? win.days.filter(x => x !== d) : DAYS.filter(x => x === d || win.days.includes(x)) });
   const waiting = plans.data.filter(p => p.state === "awaiting_approval");
@@ -98,7 +97,7 @@ export function ApprovalsPage({ status, refresh }: { status: BrokerStatus | null
       {engaged && <Callout tone="danger" title="Emergency stop is engaged">No plan can be approved or started, and approvals that were waiting have been withdrawn. Reading still works.</Callout>}
       {single && <Callout tone="info">Local mode: the AI agents run as the same account as this broker. Your password and this approval step are what stand between an agent and a change, so read each plan before approving it.</Callout>}
 
-      <AgentRequests engaged={engaged} onChanged={refresh} />
+      <AgentRequests engaged={engaged} onChanged={refresh} refreshKey={reviewTick} />
 
       <Card title={`Linux host plans waiting for you (${waiting.length})`}>
         {waiting.length === 0 ? <Empty icon="check" title="Nothing is waiting"><p>When the AI asks to change something, the plan appears here.</p></Empty> : (
@@ -106,7 +105,7 @@ export function ApprovalsPage({ status, refresh }: { status: BrokerStatus | null
             <thead><tr><th>Plan</th><th>Action</th><th>Connection</th><th>Asked by</th><th>Expires</th><th></th></tr></thead>
             <tbody>{waiting.map(p => (
               <tr key={p.id}><td><code>{p.id}</code></td><td>{p.action}</td><td>{p.resourceId}</td><td>{p.requester}</td><td>{when(p.expiresAt)}</td>
-                <td><button className="btn primary small" onClick={async () => { const r = await get(`/plans/${p.id}`); if (r.ok) { setSelected(r.data); setConfirm(""); } }}>Review</button></td></tr>
+                <td><button className="btn primary small" onClick={async () => { const r = await get(`/plans/${p.id}`); if (r.ok) setSelected(r.data); }}>Review</button></td></tr>
             ))}</tbody>
           </table>
         )}
@@ -118,11 +117,8 @@ export function ApprovalsPage({ status, refresh }: { status: BrokerStatus | null
           <pre>{JSON.stringify(JSON.parse(selected.canonical), null, 2)}</pre>
           {selected.state === "awaiting_approval" ? (
             <>
-              <Field label="Type the first 12 characters after “sha256:” to approve" hint="This shows you have this plan in front of you, not just its number.">
-                <input aria-label="Digest confirmation" value={confirm} onChange={e => setConfirm(e.target.value.trim())} maxLength={12} autoComplete="off" />
-              </Field>
               <div className="row">
-                <button className="btn primary" disabled={act.busy || engaged || !DIGEST_CONFIRM.test(confirm)} onClick={() => act.run("Approve", () => post(`/plans/${selected.planId}/approve`, { confirm }), async () => { setSelected(null); await reload(); })}>Approve once</button>
+                <button className="btn primary" disabled={act.busy || engaged} onClick={() => act.run("Approve", () => post(`/plans/${selected.planId}/approve`, { digest: selected.digest }), async () => { setSelected(null); await reload(); })}>Approve once</button>
                 <button className="btn secondary" disabled={act.busy} onClick={() => act.run("Reject", () => post(`/plans/${selected.planId}/reject`), async () => { setSelected(null); await reload(); })}>Reject</button>
               </div>
             </>
@@ -147,7 +143,7 @@ export function ApprovalsPage({ status, refresh }: { status: BrokerStatus | null
           <thead><tr><th>Plan</th><th>Action</th><th>Connection</th><th>State</th><th></th></tr></thead>
           <tbody>{plans.data.map(p => (
             <tr key={p.id}><td><code>{p.id}</code></td><td>{p.action}</td><td>{p.resourceId}</td><td><Badge tone={planTone(p.state)}>{p.state.replace(/_/g, " ")}</Badge></td>
-              <td><button className="btn ghost small" onClick={async () => { const r = await get(`/plans/${p.id}`); if (r.ok) { setSelected(r.data); setConfirm(""); } }}>View</button></td></tr>
+              <td><button className="btn ghost small" onClick={async () => { const r = await get(`/plans/${p.id}`); if (r.ok) setSelected(r.data); }}>View</button></td></tr>
           ))}{plans.data.length === 0 && <tr><td colSpan={5} className="muted">No plans.</td></tr>}</tbody>
         </table>
       </Card>

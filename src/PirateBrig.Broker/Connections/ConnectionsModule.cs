@@ -546,6 +546,12 @@ public sealed class ConnectionsModule
             if (id is not { Length: > 2 and <= 40 }) throw ToolException.Invalid("id");
             return new { id, revoked = Grants.Revoke(id) };
         });
+        admin.Register("admin.grants.delete", (p, _) =>
+        {
+            var id = StrictJson.Read<IdArg>(p, "params").Id;
+            if (id is not { Length: > 2 and <= 40 }) throw ToolException.Invalid("id");
+            return new { id, deleted = Grants.Delete(id) };
+        });
 
         // Signing in to Google with the administrator's own OAuth client. The code is exchanged here, never in the browser or the portal.
         admin.Register("admin.oauth.start", (p, _) =>

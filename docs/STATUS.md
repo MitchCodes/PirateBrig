@@ -110,14 +110,15 @@ Added under ADR 029 to 032 between 2026-12-02 and 2026-12-03. The product was re
 
 ## Test results
 
-Last full run 2026-12-03 (`scripts/test.ps1`), Debug build, Windows 10 Pro 19045, .NET SDK 10.0.402, WSL Ubuntu present, after the tutorial page, portal container mode, the Docker files and the repository changes.
+Last run 2026-12-04 (`scripts/test.ps1`), Debug build, Windows 10 Pro 19045, .NET SDK 10.0.402, after the settings spinner, permission deletion, review notices and the removal of the typed digest. WSL was hung and the Docker engine was down on this PC, so the 30 tests that need them were skipped. The unit-test total scrolled out of the captured output and is not restated here; the last count seen, 261 on 2026-12-03, did not change because no unit test was touched.
 
 | Suite | Tests | Result |
 |---|---|---|
-| PirateBrig.UnitTests | 261 | all passed |
-| PirateBrig.IntegrationTests | 566 | all passed, none skipped on this run (WSL was present and the local Docker daemon was reachable for the four Docker fixture tests) |
+| PirateBrig.IntegrationTests | 567 | 537 passed, 30 skipped (WSL and Docker unavailable), none failed |
 | PirateBrig.SecurityTests | 121 | all passed |
-| Portal front end (vitest) | 96 | all passed |
+| Portal front end (vitest) | 101 | all passed |
+
+The 2026-12-03 run, with WSL and Docker available, had 261 unit, 566 integration (none skipped), 121 security and 96 front-end tests, all passing.
 
 On GitHub's hosted Windows runners there is no WSL, so the 19 WSL-dependent integration tests report as skipped there; that has not been run yet.
 

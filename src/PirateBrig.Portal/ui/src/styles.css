@@ -186,6 +186,10 @@ button.type:hover { border-color:var(--accent); } .type.disabled { opacity:.7; c
 .toasts { position:fixed; right:16px; bottom:16px; display:flex; flex-direction:column; gap:8px; z-index:60; max-width:min(420px, calc(100vw - 32px)); }
 .toast { display:flex; align-items:flex-start; gap:10px; background:var(--surface); border:1px solid var(--line); border-left:4px solid var(--ok); border-radius:var(--radius-sm); padding:10px 8px 10px 14px; box-shadow:var(--shadow-lg); }
 .toast.bad { border-left-color:var(--bad); } .toast span { flex:1; }
+.toast .btn { flex:none; }
+.spinner { display:inline-block; width:14px; height:14px; margin-right:8px; vertical-align:-2px; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; animation:spin .7s linear infinite; }
+@keyframes spin { to { transform:rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration:2s; } }
 @media (prefers-reduced-motion: reduce) { * { transition:none !important; } }
 
 /* Forms generated from a connection type's specification */

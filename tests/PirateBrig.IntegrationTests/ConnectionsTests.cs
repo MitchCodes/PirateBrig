@@ -128,6 +128,30 @@ public class ConnectionsTests
     }
 
     [Fact]
+    public async Task Deleting_a_grant_removes_it_from_every_list_and_stops_it_at_once()
+    {
+        await using var b = await ArrangeAsync();
+        var active = (await Grant(b, allowAll: true)).Result!.Value.GetProperty("grant").GetProperty("id").GetString()!;
+        var ended = (await Grant(b, "delete", "ask")).Result!.Value.GetProperty("grant").GetProperty("id").GetString()!;
+        Assert.True((await b.AdminCallAsync("admin.grants.revoke", new { id = ended })).Ok);
+        await using var client = await b.AgentAsync();
+        Assert.True((await TestBroker.CallAsync(client, "demo_write", """{"connection":"store","key":"alpha","value":"1"}""")).Ok);
+
+        // A revoked grant is gone for good: the list that includes ended ones no longer has it.
+        var removed = await b.AdminCallAsync("admin.grants.delete", new { id = ended });
+        Assert.True(removed.Result!.Value.GetProperty("deleted").GetBoolean());
+        Assert.DoesNotContain(ended, (await b.AdminCallAsync("admin.grants.list", new { })).Result!.Value.GetRawText());
+        // Asking again, or for something that never existed, says so instead of failing.
+        Assert.False((await b.AdminCallAsync("admin.grants.delete", new { id = ended })).Result!.Value.GetProperty("deleted").GetBoolean());
+        Assert.Equal(ErrorCodes.InvalidArgument, (await b.AdminCallAsync("admin.grants.delete", new { id = "x" })).Error!.Code);
+
+        // One that is still in effect stops working on the very next call, and is not listed either.
+        Assert.True((await b.AdminCallAsync("admin.grants.delete", new { id = active })).Result!.Value.GetProperty("deleted").GetBoolean());
+        Assert.DoesNotContain(active, (await b.AdminCallAsync("admin.grants.list", new { })).Result!.Value.GetRawText());
+        Assert.Equal(ErrorCodes.InvalidArgument, (await TestBroker.CallAsync(client, "demo_write", """{"connection":"store","key":"alpha","value":"2"}""")).Error!.Code);
+    }
+
+    [Fact]
     public async Task Revoking_a_grant_takes_effect_on_the_very_next_call()
     {
         await using var b = await ArrangeAsync();

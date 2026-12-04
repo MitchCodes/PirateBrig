@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import type { ReactNode } from "react";
 import { App, ApprovalsPage, ChatChannelsPage, ChangePassword, ClientsPage, CredentialsPage, GatewayConnectionPage, NewConnectionPage, NewGatewayConnectionPage } from "./App";
 import { ToastHost } from "./ui";
-import { DIGEST_CONFIRM, EMPTY_DRAFT, demoDocument, draftDocument, editFormFrom, editedDocument, roleOn, slug, type Connection } from "./api";
+import { EMPTY_DRAFT, demoDocument, draftDocument, editFormFrom, editedDocument, roleOn, slug, type Connection } from "./api";
 
 type Route = (body: any) => unknown;
 
@@ -376,23 +376,17 @@ describe("plan approval", () => {
   };
   const refresh = async () => {};
 
-  it("enables approve only after twelve digest characters are typed and sends exactly those", async () => {
+  it("needs no typing: it sends the digest of the plan that was on screen", async () => {
     const calls = mockApi(routes);
     page(<ApprovalsPage status={brokerStatus as any} refresh={refresh} />);
     fireEvent.click(await screen.findByRole("button", { name: "Review" }));
     const approve = await screen.findByRole("button", { name: "Approve once" }) as HTMLButtonElement;
     expect(screen.getByText(/nativeSubject/)).toBeTruthy(); // the canonical plan is shown
-    const input = screen.getByLabelText("Digest confirmation");
-    expect(approve.disabled).toBe(true);
-    for (const partial of ["ab12", "sha256:ab12c", "AB12CD34EF56", "ab12cd34ef5z"]) {
-      fireEvent.change(input, { target: { value: partial } });
-      expect(approve.disabled).toBe(true);
-    }
-    fireEvent.change(input, { target: { value: "ab12cd34ef56" } });
+    expect(screen.queryByLabelText("Digest confirmation")).toBeNull();
     expect(approve.disabled).toBe(false);
     fireEvent.click(approve);
     await waitFor(() => expect(calls.some(c => c.key === "POST /plans/pl_1/approve")).toBe(true));
-    expect(calls.find(c => c.key === "POST /plans/pl_1/approve")!.body).toEqual({ confirm: "ab12cd34ef56" });
+    expect(calls.find(c => c.key === "POST /plans/pl_1/approve")!.body).toEqual({ digest });
   });
 
   it("explains local mode, and blocks approval while the emergency stop is engaged", async () => {
@@ -402,7 +396,6 @@ describe("plan approval", () => {
     expect(screen.getByText(/Local mode: the AI agents run as the same account/)).toBeTruthy();
     fireEvent.click(await screen.findByRole("button", { name: "Review" }));
     const approve = await screen.findByRole("button", { name: "Approve once" }) as HTMLButtonElement;
-    fireEvent.change(screen.getByLabelText("Digest confirmation"), { target: { value: "ab12cd34ef56" } });
     expect(approve.disabled).toBe(true);
     expect(screen.getByRole("button", { name: /Resume changes/ })).toBeTruthy();
   });
@@ -445,11 +438,6 @@ describe("password change", () => {
 });
 
 describe("documents built by the portal", () => {
-  it("accepts only twelve lower-case hex characters as a digest confirmation", () => {
-    expect(DIGEST_CONFIRM.test("ab12cd34ef56")).toBe(true);
-    for (const bad of ["", "ab12cd34ef5", "ab12cd34ef567", "AB12CD34EF56", "sha256:ab12c"]) expect(DIGEST_CONFIRM.test(bad)).toBe(false);
-  });
-
   it("builds a new connection switched off, on the SSH provider, with only the capabilities asked for", () => {
     const doc = draftDocument({ ...EMPTY_DRAFT, id: "lab-1", name: "Lab", address: " 192.0.2.44 ", port: "2222", tags: "Media, lab ", docker: false, processes: false, changes: false,
       services: [{ name: "web", unit: "nginx.service" }, { name: "", unit: "" }], observeCredential: "cred-a", fingerprint: "SHA256:" + "x".repeat(43) + " " });
@@ -576,6 +564,8 @@ describe("permissions", () => {
     "GET /principals": () => ({ principals: [{ id: "claude-code", status: "active" }, { id: "codex", status: "active" }] }),
     "POST /grants": () => ({ grant: { id: "g_new" } }),
     "POST /grants/g_1/revoke": () => ({ revoked: true }),
+    "DELETE /grants/g_1": () => ({ deleted: true }),
+    "DELETE /grants/g_2": () => ({ deleted: true }),
   });
   const fingerprint = "SHA256:" + "A".repeat(43);
 
@@ -597,6 +587,50 @@ describe("permissions", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
     await waitFor(() => expect(calls.some(c => c.key === "POST /grants/g_1/revoke")).toBe(true));
+  });
+
+  it("deletes an ended permission at once, and asks before deleting one that is still in effect", async () => {
+    let grants: any[] = [
+      { id: "g_1", principalId: "codex", connectionId: "box", operation: "exec", mode: "allow", allowAll: false, rawShell: false, startsAt: inHours(-3), expiresAt: null, createdAt: inHours(-3), note: "", revokedAt: null, active: true },
+      { id: "g_2", principalId: "claude-code", connectionId: "box", operation: "*", mode: "allow", allowAll: true, rawShell: false, startsAt: inHours(-5), expiresAt: inHours(-1), createdAt: inHours(-5), note: "", revokedAt: null, active: false },
+    ];
+    const calls = mockApi({ ...routes([]), "GET /grants?connectionId=box": () => ({ grants }), "DELETE /grants/g_2": () => { grants = grants.filter(g => g.id !== "g_2"); return { deleted: true }; }, "DELETE /grants/g_1": () => { grants = grants.filter(g => g.id !== "g_1"); return { deleted: true }; } });
+    await openPermissions();
+    await screen.findByText("allowed within the rules");
+    // The ended one is hidden until asked for, and has no Revoke.
+    expect(screen.queryByLabelText("Delete permission g_2")).toBeNull();
+    fireEvent.click(screen.getByLabelText(/Show ended and revoked permissions/));
+    fireEvent.click(await screen.findByLabelText("Delete permission g_2"));
+    await waitFor(() => expect(calls.some(c => c.key === "DELETE /grants/g_2")).toBe(true));
+    await waitFor(() => expect(screen.queryByLabelText("Delete permission g_2")).toBeNull());
+
+    // One still in effect asks first, and nothing is sent until the answer is yes.
+    fireEvent.click(screen.getByLabelText("Delete permission g_1"));
+    const dialog = await screen.findByRole("dialog", { name: "Delete this permission?" });
+    expect(calls.some(c => c.key === "DELETE /grants/g_1")).toBe(false);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(calls.some(c => c.key === "DELETE /grants/g_1")).toBe(true));
+    expect(await screen.findByText("No agent has access")).toBeTruthy();
+  });
+
+  it("shows a spinner while a connection's settings are being saved, and not before", async () => {
+    let finish: () => void = () => {};
+    const slow = new Promise<void>(r => { finish = r; });
+    const calls = mockApi({ ...routes([]), "POST /gateway/connections/box": () => ({ connection }) });
+    // The helper's routes answer at once, so hold the save's response here.
+    const base = globalThis.fetch as unknown as (u: string, i?: RequestInit) => Promise<Response>;
+    vi.stubGlobal("fetch", vi.fn(async (u: string, i?: RequestInit) => { if (i?.method === "POST" && u.endsWith("/gateway/connections/box")) await slow; return base(u, i); }));
+    await openPermissions();
+    fireEvent.click(screen.getByRole("tab", { name: "Settings" }));
+    const save = await screen.findByRole("button", { name: "Save" }) as HTMLButtonElement;
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    fireEvent.click(save);
+    expect(await screen.findByRole("progressbar", { name: "Saving" })).toBeTruthy();
+    const saving = screen.getByRole("button", { name: /Saving/ }) as HTMLButtonElement;
+    expect(saving.disabled).toBe(true);
+    finish();
+    await waitFor(() => expect(screen.queryByRole("progressbar")).toBeNull());
+    expect(calls.length).toBeGreaterThan(0);
   });
 
   it("makes a narrow, permanent permission by default and offers raw shell only with allow-all", async () => {
@@ -642,25 +676,24 @@ describe("requests from agents", () => {
     "POST /approvals/ap_1/decide": () => ({ approval: row() }),
   });
 
-  it("shows exactly what will run, needs the typed digest for a risky one, and offers the three kinds of yes", async () => {
+  it("shows exactly what will run, asks for no typing, and sends the digest it showed with each kind of yes", async () => {
     const calls = mockApi(routes());
     page(<ApprovalsPage status={brokerStatus as any} refresh={async () => {}} />);
     expect(await screen.findByText("run on Box: systemctl restart nginx")).toBeTruthy();
     fireEvent.click(screen.getAllByRole("button", { name: "Review" })[0]);
     expect(await screen.findByText(/"systemctl"/)).toBeTruthy();
     expect(screen.getByText("the site is down")).toBeTruthy();
+    expect(screen.getByText(/can change or destroy things/)).toBeTruthy();
+    expect(screen.queryByLabelText("Digest confirmation")).toBeNull();
 
     const once = screen.getByRole("button", { name: "Approve once" }) as HTMLButtonElement;
     const remember = screen.getByRole("button", { name: "Always allow exactly this" }) as HTMLButtonElement;
-    expect(once.disabled).toBe(true);
-    expect(remember.disabled).toBe(true);
-    for (const partial of ["cd34", "AB12CD34EF56", "cd34ef56ab1z"]) { fireEvent.change(screen.getByLabelText("Digest confirmation"), { target: { value: partial } }); expect(once.disabled).toBe(true); }
-    fireEvent.change(screen.getByLabelText("Digest confirmation"), { target: { value: "cd34ef56ab12" } });
     expect(once.disabled).toBe(false);
+    expect(remember.disabled).toBe(false);
 
     fireEvent.click(remember);
     await waitFor(() => expect(calls.some(c => c.key === "POST /approvals/ap_1/decide")).toBe(true));
-    expect(calls.find(c => c.key === "POST /approvals/ap_1/decide")!.body).toEqual({ approve: true, scope: "remember", hours: null, confirm: "cd34ef56ab12" });
+    expect(calls.find(c => c.key === "POST /approvals/ap_1/decide")!.body).toEqual({ approve: true, scope: "remember", hours: null, digest: "sha256:" + "cd34ef56ab12".padEnd(64, "0") });
   });
 
   it("denies without a digest and needs none for a read", async () => {
@@ -673,7 +706,7 @@ describe("requests from agents", () => {
     expect((screen.getByRole("button", { name: "Approve once" }) as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Deny" }));
     await waitFor(() => expect(calls.some(c => c.key === "POST /approvals/ap_1/decide")).toBe(true));
-    expect(calls.find(c => c.key === "POST /approvals/ap_1/decide")!.body).toMatchObject({ approve: false, scope: "deny" });
+    expect(calls.find(c => c.key === "POST /approvals/ap_1/decide")!.body).toMatchObject({ approve: false, scope: "deny", digest: null });
   });
 
   it("cannot approve while the emergency stop is engaged", async () => {
