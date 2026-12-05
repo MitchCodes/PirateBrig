@@ -239,7 +239,7 @@ public sealed record Decision(DecisionKind Kind, RuleCheck? Check, bool AllowAll
 
 /// <summary>
 /// The order every call is judged in: an explicit deny grant; the connection's own block rules, which nothing
-/// overrides; an allow grant together with either an allow-all flag or the connection's allow rules; otherwise
+/// overrides; a "requires review" setting, which asks a person every time; an allow grant together with either an allow-all flag or the connection's allow rules; otherwise
 /// approval when any allow or ask grant exists; otherwise nothing.
 /// </summary>
 public static class GrantEngine
@@ -255,6 +255,8 @@ public static class GrantEngine
         var rawShell = allows.Any(g => g.AllowAll && g.RawShell);
         var verdict = check(allowAll, rawShell);
         if (verdict.Verdict == RuleVerdict.Blocked) return new(DecisionKind.Deny, verdict, allowAll, rawShell, verdict.Reason ?? "blocked by rule");
+        // A connection set to "requires review" asks a person every time: no grant, not even allow-all, turns it into a run.
+        if (verdict.Verdict == RuleVerdict.Review) return new(DecisionKind.Ask, verdict, allowAll, rawShell, verdict.Reason ?? "requires review");
         if (allows.Count > 0 && (allowAll || verdict.Verdict == RuleVerdict.Listed)) return new(DecisionKind.Allow, verdict, allowAll, rawShell, null);
         return new(DecisionKind.Ask, verdict, allowAll, rawShell, verdict.Reason ?? "needs approval");
     }

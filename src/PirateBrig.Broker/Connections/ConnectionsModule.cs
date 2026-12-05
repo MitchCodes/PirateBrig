@@ -20,6 +20,16 @@ public interface IRememberable
 {
     /// <summary>The connection's configuration with the action added to its allow rules.</summary>
     JsonElement Remember(JsonElement config, string operation, JsonElement args);
+
+    /// <summary>Whether an approved action of this operation can be remembered at all. A connector with operations governed by settings rather than rules says no for those.</summary>
+    bool CanRemember(string operation) => true;
+}
+
+/// <summary>A connector whose connection settings decide which of its operations an agent is offered at all.</summary>
+public interface IOperationFilter
+{
+    /// <summary>False when the connection's settings leave the operation off, so no tool for it is offered. It says nothing about who may use it: grants and rules still decide that.</summary>
+    bool Offered(string operation, JsonElement config);
 }
 
 /// <summary>
@@ -144,7 +154,8 @@ public sealed class ConnectionsModule
         foreach (var connector in Registry.All.OrderBy(c => c.Type, StringComparer.Ordinal))
         {
             var mine = active.Where(g => connections.TryGetValue(g.ConnectionId, out var c) && c.Type == connector.Type).ToList();
-            foreach (var op in connector.Operations.Where(o => mine.Any(g => g.Covers(o.Name))))
+            var offered = OfferedBy(connector, mine, connections);
+            foreach (var op in connector.Operations.Where(o => mine.Any(g => g.Covers(o.Name) && offered(g.ConnectionId, o.Name))))
             {
                 var schema = JsonNode.Parse(op.ArgsSchema.GetRawText())!.AsObject();
                 var props = schema["properties"]?.AsObject() ?? [];
@@ -160,6 +171,22 @@ public sealed class ConnectionsModule
             }
         }
         return tools;
+    }
+
+    /// <summary>
+    /// Whether an operation is offered on a connection. Only a connector with an <see cref="IOperationFilter"/> ever says no, and it decides from the
+    /// connection's own settings; a configuration that cannot be read counts as "not offered", never as "offered".
+    /// </summary>
+    private Func<string, string, bool> OfferedBy(IConnector connector, IReadOnlyList<Grant> grants, IReadOnlyDictionary<string, ConnectionRecord> connections)
+    {
+        if (connector is not IOperationFilter filter) return (_, _) => true;
+        var configs = new Dictionary<string, JsonElement?>(StringComparer.Ordinal);
+        foreach (var id in grants.Select(g => g.ConnectionId).Distinct(StringComparer.Ordinal).Where(connections.ContainsKey))
+        {
+            try { configs[id] = Connections.LoadConfig(id); }
+            catch (Exception e) when (e is CryptographicException or ToolException) { configs[id] = null; }
+        }
+        return (connectionId, operation) => configs.TryGetValue(connectionId, out var config) && config is { } c && filter.Offered(operation, c);
     }
 
     private static DynamicTool Fixed(string name, string title, string description, JsonObject schema, ToolHandler handler, bool readOnly) =>
@@ -389,6 +416,7 @@ public sealed class ConnectionsModule
             var connector = Registry.Find(connection.Type);
             if (connector is null) continue;
             var mine = active.Where(g => g.ConnectionId == connection.Id).ToList();
+            var offered = OfferedBy(connector, mine, new Dictionary<string, ConnectionRecord> { [connection.Id] = connection });
             object? rules = null;
             if (connector is IDescribable d)
             {
@@ -397,7 +425,7 @@ public sealed class ConnectionsModule
             list.Add(new
             {
                 id = connection.Id, type = connection.Type, name = connection.Name, enabled = connection.Enabled,
-                operations = connector.Operations.Where(o => mine.Any(g => g.Covers(o.Name))).Select(o => new
+                operations = connector.Operations.Where(o => mine.Any(g => g.Covers(o.Name)) && offered(connection.Id, o.Name)).Select(o => new
                 {
                     tool = ConnectorRegistry.ToolName(connector.Type, o.Name), operation = o.Name, readOnly = o.ReadOnly,
                     mode = mine.Where(g => g.Covers(o.Name)).Any(g => g.Mode == "allow") ? "allow" : "ask",
@@ -649,11 +677,13 @@ public sealed class ConnectionsModule
         {
             var r = Approvals.Get(StrictJson.Read<IdArg>(p, "params").Id) ?? throw new ToolException(ErrorCodes.NotFound);
             var connection = Connections.Get(r.ConnectionId);
+            // A request that the connection's settings say must be reviewed can be approved for this one request only.
+            var review = connection is not null && IsReview(connection, r);
             return new
             {
-                approval = r, arguments = Approvals.LoadArgs(r.Id), connection = connection is null ? null : Describe(connection),
-                remember = connection is not null && Registry.Find(connection.Type) is IRememberable,
-                pattern = connection is not null && Registry.Find(connection.Type) is IPatternRememberable pr && pr.OffersPattern(Approvals.LoadArgs(r.Id)),
+                approval = r, arguments = Approvals.LoadArgs(r.Id), connection = connection is null ? null : Describe(connection), review,
+                remember = !review && connection is not null && Registry.Find(connection.Type) is IRememberable rem && rem.CanRemember(r.Operation),
+                pattern = !review && connection is not null && Registry.Find(connection.Type) is IPatternRememberable pr && pr.OffersPattern(Approvals.LoadArgs(r.Id)),
                 digestRequired = r.Risk >= (int)Risk.Destructive,
             };
         });
@@ -666,6 +696,15 @@ public sealed class ConnectionsModule
     /// </summary>
     public object Decide(string id, bool approve, string scope, int? hours, string? digest, string decidedBy, string? approverIdentity) =>
         Decide(new DecideArgs(id, approve, scope, hours, digest), decidedBy, approverIdentity);
+
+    /// <summary>Whether the connection's settings, as they are now, say this stored request must be reviewed one at a time.</summary>
+    private bool IsReview(ConnectionRecord connection, ApprovalRecord r)
+    {
+        var connector = Registry.Find(connection.Type);
+        if (connector is null) return false;
+        try { return connector.Check(r.Operation, Approvals.LoadArgs(r.Id), Context(connection, Connections.LoadConfig(connection.Id), null, false, false)).Verdict == RuleVerdict.Review; }
+        catch (Exception e) when (e is ToolException or CryptographicException) { return false; }
+    }
 
     private object Decide(DecideArgs a, string decidedBy, string? approverIdentity)
     {
@@ -682,10 +721,12 @@ public sealed class ConnectionsModule
             var connection = Connections.Get(r.ConnectionId) ?? throw new ToolException(ErrorCodes.NotFound);
             if (connection.Revision != r.ConnectionRevision) { Approvals.Cancel(r.Id); throw new ToolException(ErrorCodes.StateDrift); }
             var connector = Connector(connection.Type);
+            // "Requires review" means a person looks at each request: the approval covers this request and nothing after it.
+            if (a.Scope != "once" && IsReview(connection, r)) throw ToolException.Invalid("scope");
 
             if (a.Scope == "remember")
             {
-                if (connector is not IRememberable rememberable) throw ToolException.Invalid("scope");
+                if (connector is not IRememberable rememberable || !rememberable.CanRemember(r.Operation)) throw ToolException.Invalid("scope");
                 // Worked out first: if it cannot be remembered, nothing has been decided yet.
                 var stored = Approvals.LoadArgs(r.Id);
                 var remembered = rememberable.Remember(Connections.LoadConfig(connection.Id), r.Operation, stored);

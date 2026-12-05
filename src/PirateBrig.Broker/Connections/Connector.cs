@@ -18,6 +18,11 @@ public enum RuleVerdict
     Unlisted,
     /// <summary>Refused by a deny rule or a hard boundary. No grant, approval or allow-all can override it.</summary>
     Blocked,
+    /// <summary>
+    /// The connection is set to "requires review" for this kind of action. A person decides every single one, whatever the grant says:
+    /// an allow grant and even an allow-all grant do not run it, and the approval can be given for this one request only.
+    /// </summary>
+    Review,
 }
 
 /// <param name="Summary">What the action does, in words a human approver can check. Built from validated arguments only.</param>
@@ -27,6 +32,7 @@ public sealed record RuleCheck(RuleVerdict Verdict, string Summary, string? Reas
     public static RuleCheck Listed(string summary) => new(RuleVerdict.Listed, summary);
     public static RuleCheck Unlisted(string summary, string reason) => new(RuleVerdict.Unlisted, summary, reason);
     public static RuleCheck Blocked(string summary, string reason) => new(RuleVerdict.Blocked, summary, reason);
+    public static RuleCheck Review(string summary, string reason = "requires review") => new(RuleVerdict.Review, summary, reason);
 }
 
 /// <summary>Everything a connector needs for one call. The secret is a copy that the caller wipes afterwards.</summary>

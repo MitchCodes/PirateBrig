@@ -113,7 +113,7 @@ public sealed class SshNetCommandRunner(BrokerOptions options) : ISshCommandRunn
 /// Run commands on a host over SSH, under per-connection allow and deny rules. Commands are argv arrays rendered
 /// into one exactly-quoted string (see <see cref="SshCommandRules"/>). Shell features need an explicit raw-shell grant.
 /// </summary>
-public sealed class SshConnector(ISshCommandRunner runner) : IConnector, IRememberable, IPatternRememberable, IDescribable
+public sealed class SshConnector(ISshCommandRunner runner) : IConnector, IRememberable, IPatternRememberable, IDescribable, IOperationFilter
 {
     public string Type => "ssh";
     public string Title => "SSH";
@@ -128,10 +128,19 @@ public sealed class SshConnector(ISshCommandRunner runner) : IConnector, IRememb
     ];
 
     public sealed record Config(string Address, string Username, string Fingerprint, int Port = 22, string Authentication = "key", string Mode = "standard",
-        IReadOnlyList<string>? Allow = null, IReadOnlyList<string>? Deny = null, bool AcknowledgeRisky = false, int TimeoutSeconds = 30, int MaxOutputBytes = 262144, string Helper = DefaultHelper);
+        IReadOnlyList<string>? Allow = null, IReadOnlyList<string>? Deny = null, bool AcknowledgeRisky = false, int TimeoutSeconds = 30, int MaxOutputBytes = 262144, string Helper = DefaultHelper,
+        bool AllowEverything = false, string? Resources = null, SystemdAccess? Systemd = null, DockerAccess? Docker = null, KubernetesAccess? Kubernetes = null, FilesAccess? Files = null, ProgramPaths? Programs = null);
 
     public const string DefaultHelper = "/usr/local/sbin/piratebrig-exec";
     private const int MaxRequestWord = 150_000;
+
+    /// <summary>
+    /// Which operations an agent is offered on this connection. <c>exec</c> is always there; a typed operation is there only while its class is
+    /// not off (or "allow everything" is on), so an agent with a permission for everything does not see tools that can only be refused.
+    /// </summary>
+    public bool Offered(string operation, JsonElement config) => operation == "exec" || TypedOffered(operation, Read(config));
+
+    private static bool TypedOffered(string operation, Config c) => false;
 
     private sealed record ExecArgs(IReadOnlyList<string>? Argv = null, string? Shell = null, int? TimeoutSeconds = null);
 
@@ -172,13 +181,42 @@ public sealed class SshConnector(ISshCommandRunner runner) : IConnector, IRememb
         // A rule that also lets through a program able to run anything is shown to the administrator, who must say they understand.
         if (risky.Count > 0 && !c.AcknowledgeRisky)
             errors.Add("allow: these rules also permit programs that can run other programs, so they allow anything: " + string.Join(", ", risky.Take(12)) + (risky.Count > 12 ? ", ..." : "") + ". Narrow the rules, or set acknowledgeRisky to accept this.");
+
+        // The typed settings (ADR 043). A missing or "off" value is dropped, so a connection that does not use them is stored exactly as before.
+        var resources = ModeOf(c.Resources, "resources", errors);
+        var systemd = SshAccessRules.Systemd(c.Systemd, errors);
+        var docker = SshAccessRules.Docker(c.Docker, errors);
+        var kubernetes = SshAccessRules.Kubernetes(c.Kubernetes, errors);
+        var files = SshAccessRules.Files(c.Files, errors);
+        var programs = SshAccessRules.Programs(c.Programs, errors);
+        if (SshAccessRules.AnyTyped(resources, systemd, docker, kubernetes, files))
+        {
+            if (c.Mode != "strict") errors.Add("mode: the typed settings (system resources, systemd, Docker, Kubernetes, files) need strict mode and the helper");
+            if (c.Authentication != "key") errors.Add("authentication: the typed settings need key authentication");
+        }
+        if (c.AllowEverything && !c.AcknowledgeRisky) errors.Add("allowEverything: this gives the agent full control of the host; set acknowledgeRisky to confirm you understand");
         if (errors.Count > 0) throw new ConnectionConfigException(errors);
 
-        return JsonSerializer.SerializeToElement(new
+        var result = new Dictionary<string, object?>
         {
-            address = ip!.ToString(), port = c.Port, username = c.Username, fingerprint = c.Fingerprint, authentication = c.Authentication, mode = c.Mode,
-            allow, deny, acknowledgeRisky = c.AcknowledgeRisky, timeoutSeconds = c.TimeoutSeconds, maxOutputBytes = c.MaxOutputBytes, helper = c.Helper,
-        });
+            ["address"] = ip!.ToString(), ["port"] = c.Port, ["username"] = c.Username, ["fingerprint"] = c.Fingerprint, ["authentication"] = c.Authentication, ["mode"] = c.Mode,
+            ["allow"] = allow, ["deny"] = deny, ["acknowledgeRisky"] = c.AcknowledgeRisky, ["timeoutSeconds"] = c.TimeoutSeconds, ["maxOutputBytes"] = c.MaxOutputBytes, ["helper"] = c.Helper,
+        };
+        if (c.AllowEverything) result["allowEverything"] = true;
+        if (resources is not null) result["resources"] = resources;
+        if (systemd is not null) result["systemd"] = systemd;
+        if (docker is not null) result["docker"] = docker;
+        if (kubernetes is not null) result["kubernetes"] = kubernetes;
+        if (files is not null) result["files"] = files;
+        if (programs is not null) result["programs"] = programs;
+        return JsonSerializer.SerializeToElement(result, StrictJson.Output);
+    }
+
+    private static string? ModeOf(string? mode, string field, List<string> errors)
+    {
+        if (AccessMode.IsValid(mode)) return mode is null or AccessMode.Off ? null : mode;
+        errors.Add($"{field}: off, allow or review");
+        return null;
     }
 
     private static string Printable(string text, int max)
@@ -209,6 +247,8 @@ public sealed class SshConnector(ISshCommandRunner runner) : IConnector, IRememb
         if (strict && raw) return RuleCheck.Blocked(summary, "raw shell is not available in strict mode");
         if (strict && !a.Argv![0].StartsWith("/", StringComparison.Ordinal)) return RuleCheck.Blocked(summary, "strict mode needs the full path of the program");
         if (raw && !ctx.RawShell) return RuleCheck.Blocked(summary, "raw shell is not granted");
+        // "Allow everything" makes every command given as words a listed one. Deny rules, which were checked first, still win, and raw shell still needs its own grant.
+        if (c.AllowEverything && !raw) return RuleCheck.Listed(summary);
         foreach (var r in c.Allow ?? [])
             if (!raw && SshCommandRules.Matches(SshCommandRules.Compile(r), text, failureCountsAsMatch: false)) return RuleCheck.Listed(summary);
         return RuleCheck.Unlisted(summary, raw ? "raw shell is not on the allow list" : "not on the allow list");
@@ -320,8 +360,11 @@ public sealed class SshConnector(ISshCommandRunner runner) : IConnector, IRememb
     }
 
     /// <summary>Adds this exact command, escaped so that it matches only itself.</summary>
+    public bool CanRemember(string operation) => operation == "exec";
+
     public JsonElement Remember(JsonElement config, string operation, JsonElement args)
     {
+        if (!CanRemember(operation)) throw ToolException.Invalid("scope");
         var a = StrictJson.Read<ExecArgs>(args);
         if (a.Shell is not null) throw ToolException.Invalid("scope");
         return AddAllowRule(config, Regex.Escape(SshCommandRules.Render(a.Argv ?? throw ToolException.Invalid("argv"))));
@@ -334,11 +377,8 @@ public sealed class SshConnector(ISshCommandRunner runner) : IConnector, IRememb
         try
         {
             // The acknowledgement is not touched: remembering a command that can run other programs is refused, not waved through.
-            return NormalizeConfig(JsonSerializer.SerializeToElement(new
-            {
-                address = c.Address, port = c.Port, username = c.Username, fingerprint = c.Fingerprint, authentication = c.Authentication, mode = c.Mode,
-                allow = list, deny = c.Deny ?? [], acknowledgeRisky = c.AcknowledgeRisky, timeoutSeconds = c.TimeoutSeconds, maxOutputBytes = c.MaxOutputBytes, helper = c.Helper,
-            }));
+            // The whole record goes round, so a setting this method does not know about is never dropped.
+            return NormalizeConfig(JsonSerializer.SerializeToElement(c with { Allow = list }, StrictJson.Output));
         }
         catch (ConnectionConfigException) { throw ToolException.Invalid("scope"); }
     }
@@ -379,6 +419,7 @@ public sealed class SshConnector(ISshCommandRunner runner) : IConnector, IRememb
     /// </summary>
     public JsonElement RememberPattern(JsonElement config, string operation, JsonElement args, JsonElement pattern)
     {
+        if (!CanRemember(operation)) throw ToolException.Invalid("scope");
         var a = StrictJson.Read<ExecArgs>(args);
         if (a.Shell is not null || a.Argv is not { Count: >= 2 } argv) throw ToolException.Invalid("scope");
         var rendered = SshCommandRules.Render(argv);
