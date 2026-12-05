@@ -33,6 +33,7 @@ public static partial class ErrorCodes
     public const string OperationConflict = "operation_conflict";
     public const string StartDeadlineExceeded = "start_deadline_exceeded";
     public const string PlanTooLarge = "plan_too_large";
+    public const string OutcomeUnknown = "outcome_unknown";
 
     private static readonly Dictionary<string, (string Message, bool Retryable)> Table = new(StringComparer.Ordinal)
     {
@@ -64,6 +65,7 @@ public static partial class ErrorCodes
         [OperationConflict] = ("A conflicting operation holds a required lock.", true),
         [StartDeadlineExceeded] = ("The operation missed its start deadline and was cancelled.", false),
         [PlanTooLarge] = ("The plan is too large to review within response limits.", false),
+        [OutcomeUnknown] = ("The request was sent, but whether it took effect is not known. Check the current state with the matching read before doing anything again.", false),
     };
 
     public static bool IsKnown(string code) => Table.ContainsKey(code);

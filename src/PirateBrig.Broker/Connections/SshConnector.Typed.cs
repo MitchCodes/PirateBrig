@@ -1,12 +1,13 @@
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using PirateBrig.Core;
 
 namespace PirateBrig.Broker.Connections;
 
 /// <summary>
-/// Typed operations of the SSH connection (ADR 043): system resources, and in later steps systemd, Docker, Kubernetes and files. The agent sends a
-/// closed set of fields; the broker decides the verdict from the connection's own settings and builds the request for the helper itself. No text an
+/// Typed operations of the SSH connection (ADR 043): system resources, systemd, Docker and, in later steps, Kubernetes and files. The agent sends a
+/// closed set of fields; the broker decides the verdict from the connection's own settings and builds what runs on the host itself. No text an
 /// agent sends is ever run as a command here.
 /// </summary>
 public sealed partial class SshConnector
@@ -16,18 +17,46 @@ public sealed partial class SshConnector
         new("system_resources", "Look at system resources",
             "Show the processor, memory, swap, disk and network figures, the load and the uptime of the remote host of the SSH connection you name. A read-only snapshot taken by the helper on that host; no command is run. It describes the remote host, never the machine you are running on.",
             Schema.Element(Schema.Obj([])), Risk.Read, true),
+        new("systemd_read", "Look at systemd services",
+            "Read-only look at the systemd services of the remote host of the SSH connection you name: list_units (all services and their state), list_timers, status of one unit (state, main process, last start, restarts) and logs of one unit (the last lines from the journal). Needs a unit such as nginx.service for status and logs.",
+            Schema.Element(Schema.Obj(["action"], ("action", Schema.Enum(["list_units", "list_timers", "status", "logs"])), ("unit", Schema.Str(128, "A unit such as nginx.service (a .service, .timer or .socket).")), ("lines", Schema.Int(1, 500, "For logs: how many of the last lines. Default 100.")))), Risk.Read, true),
+        new("systemd_update", "Start, stop or restart a systemd service",
+            "Start, stop, restart, reload or try_restart one systemd unit on the remote host of the SSH connection you name. The units of the SSH service, the message bus and systemd itself are never available. Check the result with systemd_read afterwards; if the answer is outcome_unknown, look before you repeat.",
+            Schema.Element(Schema.Obj(["action", "unit"], ("action", Schema.Enum(["start", "stop", "restart", "reload", "try_restart"])), ("unit", Schema.Str(128, "A unit such as nginx.service.")))), Risk.Write, false),
+        new("systemd_write", "Enable, disable or mask a systemd service",
+            "Change how systemd treats a unit on the remote host of the SSH connection you name: enable or disable it at boot, mask or unmask it, or reload systemd's configuration (daemon_reload, no unit). The units of the SSH service, the message bus and systemd itself are never available.",
+            Schema.Element(Schema.Obj(["action"], ("action", Schema.Enum(["enable", "disable", "mask", "unmask", "daemon_reload"])), ("unit", Schema.Str(128, "A unit such as nginx.service. Leave out for daemon_reload.")))), Risk.Destructive, false),
+        new("docker_read", "Look at Docker containers",
+            "Read-only look at Docker on the remote host of the SSH connection you name: list_containers (name, image, state, ports), inspect one container (state, image, restarts, restart policy), logs (the last lines), stats (a one-time reading of processor, memory, network and disk per container) and list_images. Environment variables and mounts are never shown. The owner may limit this to certain containers.",
+            Schema.Element(Schema.Obj(["action"], ("action", Schema.Enum(["list_containers", "inspect", "logs", "stats", "list_images"])), ("container", Schema.Str(128, "A container name (or id), for inspect and logs.")), ("lines", Schema.Int(1, 500, "For logs: how many of the last lines. Default 100.")))), Risk.Read, true),
+        new("docker_update", "Start, stop or restart a Docker container",
+            "Start, stop, restart, pause or unpause one container on the remote host of the SSH connection you name. A stop or restart gives the program ten seconds before the engine ends it. Check the result with docker_read afterwards; if the answer is outcome_unknown, look before you repeat.",
+            Schema.Element(Schema.Obj(["action", "container"], ("action", Schema.Enum(["start", "stop", "restart", "pause", "unpause"])), ("container", Schema.Str(128, "A container name.")))), Risk.Write, false),
+        new("docker_write", "Pull an image, rename a container or set its restart policy",
+            "On the remote host of the SSH connection you name: pull an image (image), rename a container (container and newName) or set a container's restart policy (container and restartPolicy). It does not create or start containers.",
+            Schema.Element(Schema.Obj(["action"], ("action", Schema.Enum(["pull", "rename", "set_restart_policy"])), ("image", Schema.Str(255, "For pull: an image such as nginx:1.27 or registry.example.com/team/app:2.1.")), ("container", Schema.Str(128, "For rename and set_restart_policy: the container.")),
+                ("newName", Schema.Str(128, "For rename: the new name.")), ("restartPolicy", Schema.Enum(["no", "on-failure", "unless-stopped", "always"], "For set_restart_policy.")))), Risk.Write, false),
+        new("docker_delete", "Remove a Docker container or image",
+            "Remove one stopped container (remove_container) or one image (remove_image) on the remote host of the SSH connection you name. Never forced, and a container's volumes are never removed. A running container, or an image in use, is refused by Docker.",
+            Schema.Element(Schema.Obj(["action"], ("action", Schema.Enum(["remove_container", "remove_image"])), ("container", Schema.Str(128, "For remove_container.")), ("image", Schema.Str(255, "For remove_image.")))), Risk.Destructive, false),
     ];
 
     /// <summary>The settings class an operation belongs to, as <c>ssh_permissions</c> names it.</summary>
     internal static string ClassOf(string operation) => operation switch
     {
         "system_resources" => "resources",
+        _ when operation.StartsWith("systemd_", StringComparison.Ordinal) => "systemd",
+        _ when operation.StartsWith("docker_", StringComparison.Ordinal) => "docker",
+        _ when operation.StartsWith("kubernetes_", StringComparison.Ordinal) => "kubernetes",
+        _ when operation.StartsWith("fs_", StringComparison.Ordinal) => "files",
         _ => "commands",
     };
 
     private static string? ModeFor(string operation, Config c) => operation switch
     {
         "system_resources" => c.Resources,
+        "systemd_read" => c.Systemd?.Read, "systemd_update" => c.Systemd?.Update, "systemd_write" => c.Systemd?.Write,
+        "docker_read" => c.Docker?.Read, "docker_update" => c.Docker?.Update, "docker_write" => c.Docker?.Write, "docker_delete" => c.Docker?.Delete,
         _ => null,
     };
 
@@ -47,39 +76,183 @@ public sealed partial class SshConnector
         return rows;
     }
 
+    /// <summary>What limits the owner put on a class, for <c>ssh_permissions</c>. Null when there is none.</summary>
+    public object? Limits(JsonElement config)
+    {
+        var c = Read(config);
+        return c.Docker is { OnlyContainers: true } && !c.AllowEverything ? new { dockerContainers = c.Docker.Containers ?? [] } : null;
+    }
+
     // ---------------------------------------------------------------- judgement
 
-    private sealed record TypedCall(string Class, string? Mode, string Summary, object Request, TimeSpan Timeout);
+    private sealed record CommandOutput(int Status, string Stdout, string Stderr, bool Truncated);
 
-    private static TypedCall Plan(string operation, JsonElement args, Config c, string connectionName)
+    /// <summary>
+    /// One typed request, worked out from the saved settings and the closed arguments: its class and how the owner set it, the sentence an approver sees,
+    /// and what will be sent. <c>Floor</c> is a refusal no setting lifts; <c>Scope</c> is one that "allow everything" lifts.
+    /// </summary>
+    private sealed record TypedCall(string Class, string? Mode, string Summary, TimeSpan Timeout, ArgvPlan? Argv = null, object? Request = null,
+        string? Floor = null, string? Scope = null, bool Mutation = false, Func<CommandOutput, object>? Project = null);
+
+    private sealed record NoArgs;
+    private sealed record SystemdArgs(string Action, string? Unit = null, int? Lines = null);
+    private sealed record DockerArgs(string Action, string? Container = null, string? Image = null, string? NewName = null, string? RestartPolicy = null, int? Lines = null);
+
+    private static void Need(bool condition, string field) { if (!condition) throw ToolException.Invalid(field); }
+
+    private static TypedCall Plan(string operation, JsonElement args, Config c, string connection)
     {
         switch (operation)
         {
             case "system_resources":
                 StrictJson.Read<NoArgs>(args);
-                return new TypedCall("resources", c.Resources, $"look at system resources on {connectionName}", new { v = 2, op = "sys.resources" }, TimeSpan.FromSeconds(20));
+                return new TypedCall("resources", c.Resources, $"look at system resources on {connection}", TimeSpan.FromSeconds(20), Request: new { v = 2, op = "sys.resources" });
+            case "systemd_read" or "systemd_update" or "systemd_write":
+                return PlanSystemd(operation, StrictJson.Read<SystemdArgs>(args), c, connection);
+            case "docker_read" or "docker_update" or "docker_write" or "docker_delete":
+                return PlanDocker(operation, StrictJson.Read<DockerArgs>(args), c, connection);
             default:
                 throw ToolException.Invalid("operation");
         }
     }
 
-    private sealed record NoArgs;
+    /// <summary>How long a typed request may take: the connection's limit, but never more than the broker's own deadline for one call allows.</summary>
+    private static TimeSpan Seconds(Config c, int? atLeast = null) => TimeSpan.FromSeconds(Math.Min(100, Math.Max(c.TimeoutSeconds, atLeast ?? 1)));
+
+    private static TypedCall PlanSystemd(string operation, SystemdArgs a, Config c, string connection)
+    {
+        var ctl = SshAccessRules.Program_(c.Programs, "systemctl");
+        var journal = SshAccessRules.Program_(c.Programs, "journalctl");
+        var sudo = SshAccessRules.Program_(c.Programs, "sudo");
+        var mode = ModeFor(operation, c);
+        var timeout = Seconds(c);
+        if (operation == "systemd_read")
+        {
+            switch (a.Action)
+            {
+                case "list_units":
+                    Need(a.Unit is null, "unit"); Need(a.Lines is null, "lines");
+                    return new TypedCall("systemd", mode, $"list the systemd services on {connection}", timeout, SshArgv.ListUnits(ctl), Project: ProjectUnits);
+                case "list_timers":
+                    Need(a.Unit is null, "unit"); Need(a.Lines is null, "lines");
+                    return new TypedCall("systemd", mode, $"list the systemd timers on {connection}", timeout, SshArgv.ListTimers(ctl), Project: o => ProjectText("list_timers", o, 48_000));
+                case "status":
+                    Need(SshArgv.IsUnitName(a.Unit), "unit"); Need(a.Lines is null, "lines");
+                    return new TypedCall("systemd", mode, $"show the status of {a.Unit} on {connection}", timeout, SshArgv.UnitStatus(ctl, a.Unit!), Project: ProjectUnitStatus);
+                case "logs":
+                    Need(SshArgv.IsUnitName(a.Unit), "unit"); Need(a.Lines is null or (>= 1 and <= 500), "lines");
+                    return new TypedCall("systemd", mode, $"read the last {a.Lines ?? 100} log lines of {a.Unit} on {connection}", timeout, SshArgv.UnitLogs(journal, a.Unit!, a.Lines ?? 100), Project: o => ProjectText("logs", o, 48_000));
+                default: throw ToolException.Invalid("action");
+            }
+        }
+
+        var allowed = operation == "systemd_update" ? new[] { "start", "stop", "restart", "reload", "try_restart" } : ["enable", "disable", "mask", "unmask", "daemon_reload"];
+        Need(allowed.Contains(a.Action, StringComparer.Ordinal), "action");
+        Need(a.Lines is null, "lines");
+        var verb = SshArgv.SystemdVerb(a.Action)!;
+        if (a.Action == "daemon_reload")
+        {
+            Need(a.Unit is null, "unit");
+            return new TypedCall("systemd", mode, $"reload systemd's configuration on {connection}", timeout, SshArgv.SystemdChange(sudo, ctl, verb, null), Mutation: true, Project: o => ProjectChange(a.Action, o));
+        }
+        Need(SshArgv.IsUnitName(a.Unit), "unit");
+        return new TypedCall("systemd", mode, $"{a.Action.Replace('_', ' ')} {a.Unit} on {connection}", timeout, SshArgv.SystemdChange(sudo, ctl, verb, a.Unit),
+            Floor: SshArgv.IsProtectedUnit(a.Unit!) ? "this unit keeps the host reachable or running and is never changed through the broker" : null, Mutation: true, Project: o => ProjectChange(a.Action, o));
+    }
+
+    private static TypedCall PlanDocker(string operation, DockerArgs a, Config c, string connection)
+    {
+        var docker = SshAccessRules.Program_(c.Programs, "docker");
+        var sudo = SshAccessRules.Program_(c.Programs, "sudo");
+        var mode = ModeFor(operation, c);
+        var timeout = Seconds(c);
+        var only = c.Docker is { OnlyContainers: true } d ? d.Containers ?? [] : null;
+        // A container outside the owner's list is refused. A name made only of hex digits could be read as the start of another container's id, so it never counts as listed.
+        string? Scope(string? container) => only is null || (container is not null && only.Contains(container, StringComparer.Ordinal)) ? null : "this container is not in the list the owner allowed on this connection";
+        string Named(string? container) { Need(SshArgv.IsContainerRef(container), "container"); return container!; }
+
+        switch (operation)
+        {
+            case "docker_read":
+                switch (a.Action)
+                {
+                    case "list_containers":
+                        Need(a.Container is null, "container"); Need(a.Lines is null, "lines");
+                        return new TypedCall("docker", mode, $"list the Docker containers on {connection}", timeout, SshArgv.DockerList(sudo, docker), Project: o => ProjectContainers(o, only));
+                    case "list_images":
+                        Need(a.Container is null, "container"); Need(a.Lines is null, "lines");
+                        return new TypedCall("docker", mode, $"list the Docker images on {connection}", timeout, SshArgv.DockerImages(sudo, docker), Project: ProjectImages);
+                    case "stats":
+                        Need(a.Container is null, "container"); Need(a.Lines is null, "lines");
+                        return new TypedCall("docker", mode, $"read the Docker container statistics on {connection}", timeout, SshArgv.DockerStats(sudo, docker), Project: o => ProjectStats(o, only));
+                    case "inspect":
+                        Need(a.Lines is null, "lines");
+                        return new TypedCall("docker", mode, $"inspect container {Named(a.Container)} on {connection}", timeout, SshArgv.DockerInspect(sudo, docker, a.Container!), Scope: Scope(a.Container), Project: ProjectInspect);
+                    case "logs":
+                        Need(a.Lines is null or (>= 1 and <= 500), "lines");
+                        return new TypedCall("docker", mode, $"read the last {a.Lines ?? 100} log lines of container {Named(a.Container)} on {connection}", timeout, SshArgv.DockerLogs(sudo, docker, a.Container!, a.Lines ?? 100), Scope: Scope(a.Container), Project: o => ProjectText("logs", o, 48_000, includeStderr: true));
+                    default: throw ToolException.Invalid("action");
+                }
+            case "docker_update":
+                Need(a.Action is "start" or "stop" or "restart" or "pause" or "unpause", "action");
+                Need(a.Image is null && a.NewName is null && a.RestartPolicy is null && a.Lines is null, "arguments");
+                return new TypedCall("docker", mode, $"{a.Action} container {Named(a.Container)} on {connection}", timeout, SshArgv.DockerUpdate(sudo, docker, a.Action, a.Container!), Scope: Scope(a.Container), Mutation: true, Project: o => ProjectChange(a.Action, o));
+            case "docker_write":
+                Need(a.Lines is null, "lines");
+                switch (a.Action)
+                {
+                    case "pull":
+                        Need(SshArgv.IsImageRef(a.Image), "image"); Need(a.Container is null && a.NewName is null && a.RestartPolicy is null, "arguments");
+                        return new TypedCall("docker", mode, $"pull image {a.Image} on {connection}", Seconds(c, 100), SshArgv.DockerPull(sudo, docker, a.Image!), Mutation: true, Project: o => ProjectChange("pull", o));
+                    case "rename":
+                        Need(SshArgv.IsContainerRef(a.NewName), "newName"); Need(a.Image is null && a.RestartPolicy is null, "arguments");
+                        // The new name has to be one the owner allowed too, or a rename would move a container out of the list.
+                        return new TypedCall("docker", mode, $"rename container {Named(a.Container)} to {a.NewName} on {connection}", timeout, SshArgv.DockerRename(sudo, docker, a.Container!, a.NewName!), Scope: Scope(a.Container) ?? Scope(a.NewName), Mutation: true, Project: o => ProjectChange("rename", o));
+                    case "set_restart_policy":
+                        Need(a.RestartPolicy is "no" or "on-failure" or "unless-stopped" or "always", "restartPolicy"); Need(a.Image is null && a.NewName is null, "arguments");
+                        return new TypedCall("docker", mode, $"set the restart policy of container {Named(a.Container)} to {a.RestartPolicy} on {connection}", timeout, SshArgv.DockerRestartPolicy(sudo, docker, a.Container!, a.RestartPolicy!), Scope: Scope(a.Container), Mutation: true, Project: o => ProjectChange("set_restart_policy", o));
+                    default: throw ToolException.Invalid("action");
+                }
+            case "docker_delete":
+                Need(a.Lines is null && a.NewName is null && a.RestartPolicy is null, "arguments");
+                switch (a.Action)
+                {
+                    case "remove_container":
+                        Need(a.Image is null, "image");
+                        return new TypedCall("docker", mode, $"remove container {Named(a.Container)} on {connection}", timeout, SshArgv.DockerRemoveContainer(sudo, docker, a.Container!), Scope: Scope(a.Container), Mutation: true, Project: o => ProjectChange("remove_container", o));
+                    case "remove_image":
+                        Need(SshArgv.IsImageRef(a.Image), "image"); Need(a.Container is null, "container");
+                        return new TypedCall("docker", mode, $"remove image {a.Image} on {connection}", timeout, SshArgv.DockerRemoveImage(sudo, docker, a.Image!), Mutation: true, Project: o => ProjectChange("remove_image", o));
+                    default: throw ToolException.Invalid("action");
+                }
+            default: throw ToolException.Invalid("operation");
+        }
+    }
 
     private RuleCheck CheckTyped(string operation, JsonElement args, ConnectorContext ctx)
     {
         var c = Read(ctx.Config);
         var call = Plan(operation, args, c, ctx.Connection.Name);
-        var summary = Printable(call.Summary, 500) + "  (strict)";
+        var runs = call.Argv is null ? "" : "  [" + (call.Argv.Privileged ? "as root through sudo: " : "") + Printable(SshCommandRules.Render(call.Argv.Display), 300) + "]";
+        var summary = Printable(call.Summary, 300) + runs + "  (strict)";
         // The typed operations are carried out by the helper on the host, which only strict mode has.
         if (c.Mode != "strict") return RuleCheck.Blocked(summary, "typed operations need strict mode and the helper");
-        // "Allow everything" makes every typed operation a listed one. It does not remove the review setting's meaning for a class that has no
-        // setting: a class left off is still reached through it, which is what the setting says.
+        if (call.Floor is not null) return RuleCheck.Blocked(summary, call.Floor);
+        // The owner's blocked-command patterns also cover what a typed request would run, and nothing overrides them.
+        if (call.Argv is not null)
+        {
+            var text = SshCommandRules.Render(call.Argv.Display);
+            foreach (var d in c.Deny ?? [])
+                if (SshCommandRules.Matches(SshCommandRules.Compile(d), text, failureCountsAsMatch: true)) return RuleCheck.Blocked(summary, "matches a deny rule");
+        }
+        // "Allow everything" lifts the owner's lists of containers and namespaces and every class setting; it does not lift the two refusals above.
         if (c.AllowEverything) return RuleCheck.Listed(summary);
+        if (call.Scope is not null) return RuleCheck.Blocked(summary, call.Scope);
         return call.Mode switch
         {
             AccessMode.Allow => RuleCheck.Listed(summary),
             AccessMode.Review => RuleCheck.Review(summary),
-            _ => RuleCheck.Blocked(summary, $"{call.Class} is switched off on this connection"),
+            _ => RuleCheck.Blocked(summary, $"{call.Class} is switched off for this kind of request on this connection"),
         };
     }
 
@@ -92,12 +265,34 @@ public sealed partial class SshConnector
         if (CheckTyped(operation, args, ctx).Verdict == RuleVerdict.Blocked) throw new ToolException(ErrorCodes.PolicyDenied, "rule");
         var call = Plan(operation, args, c, ctx.Connection.Name);
         var endpoint = new SshEndpoint(IPAddress.Parse(c.Address), c.Port, c.Username, c.Fingerprint, c.Authentication);
-        var result = await RunHelperAsync(c, endpoint, ctx, call.Request, call.Timeout, ct).ConfigureAwait(false);
-        return operation switch
+        if (call.Request is not null)
         {
-            "system_resources" => ProjectResources(result),
-            _ => throw ToolException.Invalid("operation"),
-        };
+            var result = await RunHelperAsync(c, endpoint, ctx, call.Request, call.Timeout, ct).ConfigureAwait(false);
+            return ProjectResources(result);
+        }
+        var output = await RunArgvAsync(c, endpoint, ctx, call.Argv!.Full, call.Timeout, call.Mutation, ct).ConfigureAwait(false);
+        return call.Project!(output);
+    }
+
+    /// <summary>
+    /// Runs one fixed argument list through the helper. After the request has been sent a failure of a change is "outcome unknown", never a retry: the
+    /// command may have run. A failure before anything was sent (host key, credential, helper missing) is reported as what it is.
+    /// </summary>
+    private async Task<CommandOutput> RunArgvAsync(Config c, SshEndpoint endpoint, ConnectorContext ctx, IReadOnlyList<string> argv, TimeSpan timeout, bool mutation, CancellationToken ct)
+    {
+        var seconds = (int)Math.Max(1, Math.Min(600, timeout.TotalSeconds - 1));
+        var word = HelperWord(argv, seconds, c.MaxOutputBytes);
+        if (word.Length > MaxRequestWord) throw ToolException.Invalid("arguments");
+        var text = HelperCommand(c.Helper, word);
+        SshCommandResult r;
+        try { r = await runner.RunAsync(endpoint, ctx.Secret ?? throw new ToolException(ErrorCodes.CredentialUnavailable), text, timeout + TimeSpan.FromSeconds(5), c.MaxOutputBytes + 4096, ct).ConfigureAwait(false); }
+        catch (ToolException e) when (mutation && e.Code is ErrorCodes.Timeout or ErrorCodes.TargetUnavailable) { throw new ToolException(ErrorCodes.OutcomeUnknown); }
+        HelperAnswer h;
+        try { h = ParseHelper(r); }
+        catch (ToolException e) when (mutation && e.Code == ErrorCodes.ResponseRejected) { throw new ToolException(ErrorCodes.OutcomeUnknown); }
+        if (h.TimedOut) throw new ToolException(mutation ? ErrorCodes.OutcomeUnknown : ErrorCodes.Timeout);
+        var status = h.Status ?? (h.Signal is int s ? 128 + s : -1);
+        return new CommandOutput(status, h.Stdout ?? "", h.Stderr ?? "", h.Truncated);
     }
 
     private sealed record HelperTwo(int V, string Helper, bool? Ok = null, JsonElement? Result = null, string? Error = null);
@@ -200,6 +395,132 @@ public sealed partial class SshConnector
             uptimeSeconds = Count(row.UptimeSeconds),
             kernel = TextSanitizer.Clean(row.Kernel ?? "", 64),
             sampledAt = Count(row.SampledAt),
+        };
+    }
+
+    // ---------------------------------------------------------------- what comes back from a command
+
+    /// <summary>Text from a host with control and direction-changing characters removed, line breaks kept, cut to a length. It stays untrusted content.</summary>
+    internal static string LogText(string? text, int max)
+    {
+        if (string.IsNullOrEmpty(text)) return "";
+        var sb = new StringBuilder(Math.Min(text.Length, max));
+        foreach (var ch in text)
+        {
+            if (sb.Length >= max) break;
+            if (ch is '\n' or '\t') { sb.Append(ch); continue; }
+            if (ch == '\r') continue;
+            if (char.IsControl(ch) || (int)ch is (>= 0x202A and <= 0x202E) or (>= 0x2066 and <= 0x2069) or 0x2028 or 0x2029 or 0xFEFF) continue;
+            sb.Append(ch);
+        }
+        return sb.ToString();
+    }
+
+    private static object Failed(string action, CommandOutput o) =>
+        new { action, ok = false, exitStatus = o.Status, error = TextSanitizer.Clean(o.Stderr.Length > 0 ? o.Stderr : o.Stdout, 1000), truncated = o.Truncated };
+
+    private static object ProjectText(string action, CommandOutput o, int max, bool includeStderr = false)
+    {
+        if (o.Status != 0) return Failed(action, o);
+        var text = includeStderr ? o.Stdout + o.Stderr : o.Stdout;
+        var shown = LogText(text, max);
+        return new { action, ok = true, exitStatus = 0, text = shown, truncated = o.Truncated || shown.Length < text.Length };
+    }
+
+    private static object ProjectChange(string action, CommandOutput o) =>
+        new
+        {
+            action, ok = o.Status == 0, exitStatus = o.Status,
+            message = o.Status == 0 ? null : TextSanitizer.Clean(o.Stderr.Length > 0 ? o.Stderr : o.Stdout, 1000),
+            note = o.Status == 0 ? "Done. Check the result with the matching read before relying on it." : null,
+        };
+
+    private static string[] Fields(string line, int count) => line.Split('|', count);
+
+    private static object ProjectUnits(CommandOutput o)
+    {
+        if (o.Status != 0) return Failed("list_units", o);
+        var units = new List<object>();
+        foreach (var line in o.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            // UNIT LOAD ACTIVE SUB DESCRIPTION, the first four without spaces. A leading status mark (a bullet or an asterisk) is dropped.
+            var parts = line.Trim().TrimStart('●', '*').Trim().Split(' ', 5, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 4 || !parts[0].EndsWith(".service", StringComparison.Ordinal)) continue;
+            units.Add(new { unit = TextSanitizer.Clean(parts[0], 128), load = TextSanitizer.Clean(parts[1], 16), active = TextSanitizer.Clean(parts[2], 16), sub = TextSanitizer.Clean(parts[3], 32), description = parts.Length > 4 ? TextSanitizer.Clean(parts[4], 200) : "" });
+            if (units.Count >= 500) break;
+        }
+        return new { action = "list_units", ok = true, exitStatus = 0, units, truncated = o.Truncated || units.Count >= 500 };
+    }
+
+    private static object ProjectUnitStatus(CommandOutput o)
+    {
+        if (o.Status != 0) return Failed("status", o);
+        var allowed = new HashSet<string>(SshArgv.UnitProperties, StringComparer.Ordinal);
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var line in o.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var eq = line.IndexOf('=', StringComparison.Ordinal);
+            if (eq <= 0) continue;
+            var key = line[..eq];
+            if (allowed.Contains(key)) values[key] = TextSanitizer.Clean(line[(eq + 1)..], 300);
+        }
+        return new { action = "status", ok = true, exitStatus = 0, properties = values };
+    }
+
+    private static bool Listed(string? names, IReadOnlyList<string>? only) =>
+        only is null || (names ?? "").Split(',').Any(n => only.Contains(n.Trim(), StringComparer.Ordinal));
+
+    private static object ProjectContainers(CommandOutput o, IReadOnlyList<string>? only)
+    {
+        if (o.Status != 0) return Failed("list_containers", o);
+        var rows = new List<object>();
+        foreach (var line in o.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var f = Fields(line, 6);
+            if (f.Length < 6 || !Listed(f[1], only)) continue;
+            rows.Add(new { id = TextSanitizer.Clean(f[0], 64), names = TextSanitizer.Clean(f[1], 256), image = TextSanitizer.Clean(f[2], 256), state = TextSanitizer.Clean(f[3], 32), status = TextSanitizer.Clean(f[4], 128), ports = TextSanitizer.Clean(f[5], 256) });
+            if (rows.Count >= 500) break;
+        }
+        return new { action = "list_containers", ok = true, exitStatus = 0, containers = rows, onlyAllowedContainers = only is not null, truncated = o.Truncated };
+    }
+
+    private static object ProjectImages(CommandOutput o)
+    {
+        if (o.Status != 0) return Failed("list_images", o);
+        var rows = new List<object>();
+        foreach (var line in o.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var f = Fields(line, 5);
+            if (f.Length < 5) continue;
+            rows.Add(new { repository = TextSanitizer.Clean(f[0], 256), tag = TextSanitizer.Clean(f[1], 128), id = TextSanitizer.Clean(f[2], 64), size = TextSanitizer.Clean(f[3], 32), created = TextSanitizer.Clean(f[4], 64) });
+            if (rows.Count >= 500) break;
+        }
+        return new { action = "list_images", ok = true, exitStatus = 0, images = rows, truncated = o.Truncated };
+    }
+
+    private static object ProjectStats(CommandOutput o, IReadOnlyList<string>? only)
+    {
+        if (o.Status != 0) return Failed("stats", o);
+        var rows = new List<object>();
+        foreach (var line in o.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var f = Fields(line, 7);
+            if (f.Length < 7 || !Listed(f[0], only)) continue;
+            rows.Add(new { name = TextSanitizer.Clean(f[0], 128), cpu = TextSanitizer.Clean(f[1], 16), memory = TextSanitizer.Clean(f[2], 64), memoryPercent = TextSanitizer.Clean(f[3], 16), network = TextSanitizer.Clean(f[4], 64), blockIo = TextSanitizer.Clean(f[5], 64), processes = TextSanitizer.Clean(f[6], 16) });
+            if (rows.Count >= 500) break;
+        }
+        return new { action = "stats", ok = true, exitStatus = 0, containers = rows, onlyAllowedContainers = only is not null, truncated = o.Truncated };
+    }
+
+    private static object ProjectInspect(CommandOutput o)
+    {
+        if (o.Status != 0) return Failed("inspect", o);
+        var f = Fields(o.Stdout.Trim(), 7);
+        if (f.Length < 7) throw new ToolException(ErrorCodes.ResponseRejected);
+        return new
+        {
+            action = "inspect", ok = true, exitStatus = 0, name = TextSanitizer.Clean(f[0].TrimStart('/'), 128), image = TextSanitizer.Clean(f[1], 256), state = TextSanitizer.Clean(f[2], 32), running = f[3].Trim() == "true",
+            startedAt = TextSanitizer.Clean(f[4], 64), restartCount = TextSanitizer.Clean(f[5], 16), restartPolicy = TextSanitizer.Clean(f[6], 32),
         };
     }
 }

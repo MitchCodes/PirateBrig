@@ -500,10 +500,12 @@ public sealed class ConnectionsModule
         call.Action = "ssh.permissions";
         if (only is not null) call.ResourceId = only;
 
+        var ssh = (SshConnector)Registry.Find("ssh")!;
         var list = found.Select(f => new
         {
             id = f.Connection.Id, name = f.Connection.Name, enabled = f.Connection.Enabled,
             allowEverything = f.Rows.Any(r => r.Setting == "everything"),
+            limits = ssh.Limits(Connections.LoadConfig(f.Connection.Id)),
             operations = f.Rows.Select(r => new
             {
                 operation = r.Operation, tool = ConnectorRegistry.ToolName("ssh", r.Operation), @class = r.Class, setting = r.Setting,
