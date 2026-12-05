@@ -344,6 +344,24 @@ Optional prompts such as `investigate_service` and `prepare_maintenance` suggest
 
 Publish accurate tool descriptions and JSON Schemas. Read-only/idempotent/destructive annotations are presentation hints, not enforcement. `plan_create` persists state and must not be falsely annotated read-only. Broker submission is deduplicated even when the underlying infrastructure action is non-idempotent; document the distinction instead of encouraging blanket retries.
 
+## SSH connection tools (ADR 029, 042, 043 to 047)
+
+These come from connections, not from the resource model above, and appear only for an agent with a grant on an SSH connection. Every one takes a `connection` name, as listed by `connections_list`.
+
+| Tool | Kind | What it does |
+|---|---|---|
+| `ssh_exec` | argv command | Runs one program with arguments (no shell string) under the connection's rules |
+| `ssh_rules` | read, fixed | The patterns that decide `ssh_exec` for this agent |
+| `ssh_permissions` | read, fixed | Each typed operation with its setting, the agent's grant and the effective result (`runs_at_once`, `needs_approval`, `refused`); containers, namespaces, Allow everything, program locations, helper state |
+| `ssh_files` | read, fixed | General and per-path file verbs, never-touch paths, how to spell a path, limits; only verbs the agent holds a grant for |
+| `ssh_system_resources` | read | Load, memory, swap, disks, network counters, kernel |
+| `ssh_systemd_read`, `_update`, `_write` | typed | systemd listing, status and journal; start, stop, restart, reload, try_restart; enable, disable, mask, unmask, daemon_reload |
+| `ssh_docker_read`, `_update`, `_write`, `_delete` | typed | list, inspect, logs, stats, images; start, stop, restart, pause, unpause; pull, rename, restart policy; remove container or image. Optionally only named containers |
+| `ssh_kubernetes_read`, `_update`, `_write`, `_delete` | typed | get, describe, logs, top, rollout status; rollout restart, scale, cordon, uncordon; rollout undo, set image; delete pod or job. Optionally only named namespaces |
+| `ssh_fs_read`, `_create`, `_write`, `_modify`, `_delete` | typed | File operations on the paths the connection allows |
+
+A class set to off is not offered. A class set to review always waits for a person. `ssh_permissions` and `ssh_files` answer `not_found` for a connection the agent may not use and for one that does not exist alike, and return no address, fingerprint or credential.
+
 ## Mapping of original requested names
 
 Names below are design aliases only; do not register every alias as a tool.

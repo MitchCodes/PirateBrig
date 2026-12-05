@@ -108,16 +108,44 @@ Added under ADR 029 to 032 between 2026-12-02 and 2026-12-03. The product was re
 | B19 | Scheduler and reporting | Core done | Due logic, single catch-up run, dedup, resolution, unreachable handling. No notifications |
 | B20 | Plugin, tunnel, dashboard | Not started | No demonstrated need |
 
+## Typed Linux host operations on the SSH connection
+
+Added under ADR 043 to 047 on 2026-12-04 (version 0.5), in eight phases, each committed and tested on its own. Built and tested on synthetic fixtures only: a recording runner for the argv the broker builds, and an unprivileged sshd under `/tmp` on WSL Ubuntu for the helper and the sshd `Match` block.
+
+### Built and tested
+
+| Piece | State |
+|---|---|
+| Verdict `Review` | Always asks, even under an allow-all grant, once only; typed operations are never remembered and cannot become a pattern or a time window |
+| Typed operations | System resources; systemd read/update/write; Docker read/update/write/delete; Kubernetes read/update/write/delete; file read/create/write/modify/delete. Closed `action` enums, argv built by the broker, class off means the tool is not offered. Golden argv tests with hostile values |
+| Scope | Docker container names, Kubernetes namespaces (cluster-wide blocked when limited; Secrets and ConfigMaps never reachable), protected systemd units |
+| Allow everything | Needs the risk acknowledgement; keeps the blocked-command patterns, never-touch paths, floors and the helper's limits |
+| Helper 2.1.0 | `hello`, `exec` with a profile, `sys.resources`, `fs.*`; version 1 unchanged; embedded in the broker with its SHA-256; the connection test reports `helperReviewed` and `typedOperations` |
+| File safety | `FsPolicy` (lexical) and the helper (real path, no link following, held descriptors); shared path vectors read by the broker, helper and portal tests; escape and race cases on the WSL fixture |
+| Generated key | ECDSA P-256 in the broker, sealed, never returned; public half and fingerprint shown; rotation bumps the revision |
+| Host setup | `admin.ssh.setup` and the portal's Host setup tab: instructions for the owner's own AI agent, sudoers lines (checked with `visudo -cf`), an sshd `Match User` block (checked with sshd's own parser on the fixture, including that other accounts are unaffected), Kubernetes RBAC text |
+| Agent tools | `ssh_permissions` and `ssh_files`, read-only, `not_found` for a connection the agent may not use |
+| Portal | Typed settings cards with Off / Allow / Review, container and namespace lists, a files editor with per-path verbs and a never-touch list, the Allow everything card with a typed confirmation, the Host setup tab. Walked in the built-in browser at desktop and phone widths against a mock API |
+
+### Not verified
+
+- **A real Linux host.** No real sshd account, `sudo`, `Match User` drop-in or sudoers file was installed anywhere but the WSL fixture, and the broker never connected to real infrastructure.
+- **Real Docker behind sudo, and a real cluster with the generated RBAC.** The argv were checked as text and against fakes, not run.
+- **A real AI agent following the generated instructions.** The text was reviewed and tested for hostile values; no agent has followed it.
+- **The portal against a running broker in a browser.** The pages were driven in the built-in browser against a mock API, not against the real broker.
+- **Races on a busy host, bind mounts inside an allowed folder and `openat2`** (not used).
+- **CI.** The runners have no WSL, so the WSL tests skip there; that has not been run yet.
+
 ## Test results
 
-Last run 2026-12-04 (`scripts/test.ps1`), Debug build, Windows 10 Pro 19045, .NET SDK 10.0.402, after the `ssh_rules` tool and clearer tool descriptions, on top of the settings spinner, permission deletion, review notices, the removal of the typed digest and pattern approvals. WSL was available; the Docker engine was down on this PC, so the 4 Docker tests were skipped.
+Last run 2026-12-04 (`scripts/test.ps1`), Debug build, Windows 10 Pro 19045, .NET SDK 10.0.402, after the typed Linux host operations (ADR 043 to 047, version 0.5). WSL was available; the Docker engine was down on this PC, so the 4 Docker tests were skipped.
 
 | Suite | Tests | Result |
 |---|---|---|
 | PirateBrig.UnitTests | 261 | all passed |
-| PirateBrig.IntegrationTests | 574 | 570 passed, 4 skipped (Docker engine unavailable), none failed |
+| PirateBrig.IntegrationTests | 796 | 792 passed, 4 skipped (Docker engine unavailable), none failed |
 | PirateBrig.SecurityTests | 121 | all passed |
-| Portal front end (vitest) | 103 | all passed |
+| Portal front end (vitest) | 130 | all passed |
 
 The 2026-12-03 run, with WSL and Docker available, had 261 unit, 566 integration (none skipped), 121 security and 96 front-end tests, all passing.
 

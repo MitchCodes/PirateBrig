@@ -132,6 +132,17 @@ In the portal, create an SSH connection with mode "strict" and the helper path (
 
 In strict mode, raw shell is refused (there is no shell to give it to), and every program must be named by its full path, so allow rules are written against that rendering, for example `/usr/bin/systemctl status [a-z.-]+`.
 
+### Version 2 of the helper (2.1.0, ADR 045)
+
+The same file now also answers version 2 requests, which carry an `op`. Version 1 requests behave as before. The operations:
+
+- `hello`: the helper's version and the SHA-256 of its own file.
+- `exec`: as version 1, plus `profile`: `default`, or `kube`, which gives the program the account's own home and `KUBECONFIG` and nothing else (for `kubectl`).
+- `sys.resources`: load average, CPU count, memory, swap, filesystems, per-interface counters, uptime and kernel, read from `/proc` and `statvfs`.
+- `fs.list`, `fs.stat`, `fs.read`, `fs.create`, `fs.write`, `fs.modify`, `fs.delete`: the file operations of ADR 044, with the broker's entries and never-touch list sent in the request. Paths are validated as bytes, `~` is resolved from the account's own entry (never from `$HOME`), each component is opened with `O_NOFOLLOW` and the action is done on the held descriptor, links, hard-linked files and other devices are refused in entry mode, creation uses `O_EXCL`, and a write goes through a temporary file in the same folder. The write and read floors are fixed in the file and cannot be removed by a request. Error codes are a closed set; anything else from a host is treated by the broker as a rejected response, and for a change as `outcome_unknown`.
+
+The broker embeds the reviewed text and its SHA-256. The connection test sends `hello` and reports `helperReviewed` as `matches`, `differs`, `older` or `unknown`, and `typedOperations` as `ready` or `not_ready`. That makes drift visible; it does not stop it, and a replaced helper could lie about its digest, so keep the file owned by root and unwritable by the SSH account. The portal's Host setup tab (and `admin.ssh.setup`) generates the install steps, including the sudoers lines for the classes that are on. The path examples in `tests/fixtures/fs_paths.json` are read by the broker's tests, the helper's tests and the portal's tests so the three spellings of the path rules cannot drift. Not covered: a bind mount inside an allowed folder, `openat2` (not used yet), and a real busy host.
+
 ### Tests
 
 | Test | What it shows |

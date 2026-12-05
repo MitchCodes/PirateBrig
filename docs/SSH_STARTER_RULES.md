@@ -1,5 +1,7 @@
 # SSH starter rules: systemd, Docker and Kubernetes
 
+**Most owners no longer need these.** Since ADR 043 an SSH connection in strict mode can offer typed systemd, Docker, Kubernetes, system-resource and file operations with off, allow or review per class (CONNECTIONS.md), which covers what these patterns were for and is easier to get right. The patterns below remain for `ssh_exec` and for connections that stay in standard mode.
+
 Copy-paste rules for an SSH connection's **Allow** and **Deny** lists (one rule per line). They give an agent monitoring and restart access to systemd services, Docker containers and a Kubernetes cluster, and nothing else.
 
 These are suggestions. They were checked against the rule syntax (a case matrix of listed, unlisted and blocked commands, and no rule matching a program that runs other programs) with a Python regex check. They were not run against a real server by the broker's own engine, and no SSH host was contacted. Read the notes at the end before using them.

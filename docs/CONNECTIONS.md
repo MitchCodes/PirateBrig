@@ -8,7 +8,7 @@ Every type was built and tested **on this PC with fake servers, local files or a
 
 | Type | Operations | Secret |
 |---|---|---|
-| SSH | exec | private key or password |
+| SSH | exec; typed Linux operations (system resources, systemd, Docker, Kubernetes, files) | private key (the broker can make it) or password |
 | Directory | list, read, create, overwrite, rename, delete | none |
 | SQLite | query, execute, schema | none |
 | Git | status, log, diff, fetch, pull, commit, branch, switch, push, push_force | none |
@@ -35,6 +35,67 @@ The secret field is a password-style box, sent once with the form and cleared fr
 ## SSH
 
 Two modes. **Standard**: the agent sends a list of words, the broker quotes each word and hands the result to the account's login shell; allow and deny patterns must match the whole quoted command. A login shell such as bash still reads `~/.bashrc`, so a command allowed to write there can widen itself. **Strict**: the reviewed helper `target/piratebrig-exec` on the host, bound to the key as a forced command, runs the words directly with no shell. Install it by hand first (TARGET_HELPER.md). A host without it refuses every command; the connection test says so. Strict mode has no raw shell grant. Programs that run other programs (`sh`, `env`, `find`, `awk`, `git`, `sudo`, editors, interpreters) make any allow rule that matches them unsafe; the broker names them and the form asks you to confirm. The host key is pinned; a fetched key must be compared with the host's own before it is accepted.
+
+### Typed Linux host operations (ADR 043 to 047)
+
+An SSH connection in strict mode with key sign-in can also offer typed operations, so most owners no longer need to write allow and deny patterns. Each class is set to **Off** (the default; the agent is not even shown the tool), **Allow** (runs at once) or **Review** (always waits for a person, once only: it cannot be remembered, turned into a pattern or covered by an "allow all" window).
+
+| Class | Verbs | What the broker builds |
+|---|---|---|
+| System resources | read | load, memory, swap, disks, network counters, kernel, from the helper |
+| systemd | read (list units and timers, status, journal), update (start, stop, restart, reload, try-restart), write (enable, disable, mask, unmask, daemon-reload) | fixed `systemctl` and `journalctl` words; units must be `*.service` or `*.timer`; ssh, sshd, dbus and `systemd-*` are never changed |
+| Docker | read (list, inspect, logs, stats, images), update (start, stop, restart, pause, unpause), write (pull, rename, set restart policy; nothing is created or started), delete (remove a stopped container or an image, never forced) | fixed `docker` words behind `sudo`; optionally only named containers (names that are only hex digits are refused, because Docker reads those as ids) |
+| Kubernetes | read (get, describe for a few kinds, logs, top, rollout status), update (rollout restart, scale 0 to 50, cordon and uncordon), write (rollout undo, set image), delete (one pod or job by name) | fixed `kubectl` words with an explicit namespace and a request timeout; optionally only named namespaces, which also blocks anything cluster-wide; Secrets and ConfigMaps are never reachable; `exec`, `cp`, `apply`, `edit`, `patch`, `drain` and `port-forward` are not offered |
+| Files | read, create, write, modify, delete | the helper, on paths you list (below) |
+
+The agent chooses an action from a closed list and fills in typed fields; it never sends a command string for these. The verdict order is: not strict mode, then the connection's blocked-command patterns, then Allow everything, then scope (container, namespace, path), then the class setting.
+
+**Files.** A general row sets the five verbs for any path the floors allow; up to 50 entries set the verbs for one path each (the most specific containing entry wins, and an entry may allow more than the general row). A separate never-touch list is refused whatever else is set. Paths are absolute, `~` or `~/relative` (the SSH account's own home); no `.`, `..`, empty parts, globs, `# Connection types
+
+One page per connection type: what an agent can do with it, what the portal asks for, what is stored as the secret, and what is not covered. All types are set up with a form in the portal (Connections, then **New connection**). The form builds a configuration document; the broker validates it and names any bad field. The document is shown under "The configuration this sends", and it never contains the secret.
+
+How a call is judged is the same for every type (ADR 029, 030): a grant for the agent, then the connection's own rules. Deny and blocked rules win over everything, including a time-limited "allow all". A call that matches an allow rule runs; a call that matches nothing waits for approval; a call that matches a block rule is refused. The Permissions tab and the rule tester show the verdict without running anything.
+
+Every type was built and tested **on this PC with fake servers, local files or a disposable fixture. None was run against a real account, server, cluster or mailbox.** The target's own permissions (a read-only database user, a fine-grained token, a service account) are stronger than any rule here, and each form says to use them as well.
+
+| Type | Operations | Secret |
+|---|---|---|
+| SSH | exec; typed Linux operations (system resources, systemd, Docker, Kubernetes, files) | private key (the broker can make it) or password |
+| Directory | list, read, create, overwrite, rename, delete | none |
+| SQLite | query, execute, schema | none |
+| Git | status, log, diff, fetch, pull, commit, branch, switch, push, push_force | none |
+| SMTP | send | password (optional) |
+| GitHub | repo_get, contents_read, contents_write, issues_list, issue_create, issue_comment, pr_list, pr_create, pr_merge, workflows_list, runs_list, workflow_dispatch, run_cancel, run_rerun, releases_list, repo_update | token |
+| Slack | channels_list, history, post, react, dm_send, dm_history, files_list, file_read, file_upload | bot token (`xoxb-`) |
+| Discord | channels_list, messages, send, dm_send, dm_messages, attachment_read, file_send | bot token |
+| Pinecone | indexes_list, query, fetch, upsert, delete, delete_all | API key |
+| Gmail | labels_list, search, read, draft_create, send, labels_modify, trash, delete_permanently | OAuth client id and secret (JSON), then a refresh token the broker adds |
+| Google Drive | files_list, file_get, file_read, folder_create, file_create, file_update, file_trash, file_share | the same |
+| Docker | containers_list, container_inspect, container_logs, container_start, container_stop, container_restart, image_pull, container_run, container_exec, container_remove | CA, client certificate and key as JSON (only for TLS to a `tcp://` engine) |
+| Kubernetes | namespaces_list, list, get, logs, apply, delete, scale, rollout_restart, exec | JSON `{token, ca?}` |
+| PostgreSQL, MySQL/MariaDB, SQL Server | tables, query, execute, schema | JSON `{password, ca?}` |
+| MongoDB | collections_list, find, aggregate, insert, update, delete | JSON `{password, ca?}` |
+| Demo store | read, write | none |
+| Linux host (managed) | the earlier homelab tools; a separate list in the portal | its own credential |
+
+Tool names an agent sees are `<type>_<operation>`, shown only for operations it holds a grant for. Results are cut at 64 KB.
+
+## Secrets in the portal
+
+The secret field is a password-style box, sent once with the form and cleared from the page whether or not the broker accepts it. Where the secret has parts (Kubernetes, the databases, Docker TLS, Google) the form has one box per part and builds the JSON. On an existing connection, leaving the secret empty keeps the stored one. A connection's secret is sealed by the broker (DPAPI on Windows, the key file on Linux) and never returned to the portal or an agent. See SECURITY.md for what that does and does not protect on a single-account PC.
+
+## SSH
+
+Two modes. **Standard**: the agent sends a list of words, the broker quotes each word and hands the result to the account's login shell; allow and deny patterns must match the whole quoted command. A login shell such as bash still reads `~/.bashrc`, so a command allowed to write there can widen itself. **Strict**: the reviewed helper `target/piratebrig-exec` on the host, bound to the key as a forced command, runs the words directly with no shell. Install it by hand first (TARGET_HELPER.md). A host without it refuses every command; the connection test says so. Strict mode has no raw shell grant. Programs that run other programs (`sh`, `env`, `find`, `awk`, `git`, `sudo`, editors, interpreters) make any allow rule that matches them unsafe; the broker names them and the form asks you to confirm. The host key is pinned; a fetched key must be compared with the host's own before it is accepted.
+, quotes or `~user`. **Read** lists, stats and reads text up to 48 KiB a call. **Create** makes a new file or folder and never replaces. **Write** replaces a whole file atomically. **Modify** appends, replaces exact text with an expected count, renames without replacing, or changes permissions (no special bits, no world-write). **Delete** removes a file or an empty folder, never a tree. Floors that no setting and not Allow everything removes: the helper itself, `/etc/sudoers*`, `/etc/ssh`, `/etc/pam.d`, password and group files, `/proc /sys /dev /boot`, and in the home the `.ssh`, `.kube`, `.docker`, `.gnupg`, `.aws`, `.netrc`, `.git-credentials` and shell start-up files (reads of the same credential places, shadow, host keys and histories are refused too). The helper checks the real path again on the host (it opens each part without following links, refuses links and hard-linked files, creates with exclusive create and writes through a temporary file), and is the authority. Not covered: a bind mount inside an allowed folder, and races on a busy host beyond what the WSL fixture tried.
+
+**Allow everything** is one red switch that makes every typed operation and every argv `exec` run without asking, ignoring the class settings and the lists. It needs the risk acknowledgement and, in the portal, typing "allow everything". It does not lift the blocked-command patterns, the never-touch paths, the floors or the helper's own limits, and raw shell still needs the grant's raw-shell flag.
+
+**A key made by the broker.** Choose "make a key pair" on the connection form (or "replace the key pair" later). The private half goes straight into the sealed secret and is never shown, logged or audited; the portal shows the public half and its fingerprint. The **Host setup** tab gives the owner a block of instructions to hand to **their own** AI agent, which then sets the host up on the owner's say-so: a dedicated account with no password, a root-owned key file with `restrict`, an sshd `Match User` block (public key only, forced command, no terminal, no forwarding, no user start-up files), a sudoers file with only the lines the enabled classes need (checked with `visudo -cf`), and for Kubernetes a service account with a narrow Role and a token-only kubeconfig. The agent is told to show its plan first, stop on any failure, never ask for or enter the PirateBrig password, never approve anything, and report digests, `sudo -l` and the host key fingerprints (no secrets). The broker never logs in with a privileged credential and never installs anything. The same text is on the page for doing it by hand.
+
+**Limits.** The sudoers lines use `*` for the one name, so the host side is wider than the broker's rules by that much; a mistake in the broker would meet only the account's key and those lines. A helper that has been replaced can lie about its own digest: the real boundary is that the file is owned by root and the account cannot change it. A request that was sent and whose result is not known returns `outcome_unknown`; the broker never retries a typed change. Nothing here was run against a real host, Docker daemon or cluster, and no real AI agent has followed the generated text.
+
+**What an agent sees.** Two fixed read-only tools, `ssh_permissions` (each operation with its setting, the agent's grant and the effective result: runs at once, needs approval or refused; containers, namespaces, whether Allow everything is on, helper state) and `ssh_files` (general and per-path verbs, never-touch paths, how to spell a path, the limits), plus `ssh_rules` for the patterns of `exec`.
 
 ## Directory, SQLite, Git
 

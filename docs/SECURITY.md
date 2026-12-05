@@ -82,6 +82,17 @@ Over SSH, the client logs in as an account the server confines to the adapter. I
 
 A token is a secret a client stores. Anyone who copies it is that client until it is revoked, and it sits in the AI client's configuration where the agent can read it. Prefer SSH with a key held in an agent.
 
+## Typed host operations over SSH (ADR 043 to 047)
+
+- **No command strings.** For the typed classes the broker builds the argv from validated fields; an agent never supplies a shell string. Containers, namespaces, unit names and paths use closed character sets.
+- **Review is stronger than allow-all.** A class set to Review always waits for a person, once only; no grant, remembered rule, pattern or time window overrides it. Typed operations are never remembered.
+- **Allow everything** removes the class settings and the lists, and nothing else: the blocked-command patterns, the never-touch paths, the read and write floors and the helper's limits stay, and raw shell still needs its grant flag. It is the most dangerous switch on an SSH connection and the portal says so.
+- **The helper decides on the host.** The broker's path check is lexical; the helper opens each component without following links and acts on the held descriptor. A bind mount inside an allowed folder is not detected.
+- **Host confinement is the host's job.** The generated instructions make a dedicated account whose key is `restrict`ed in a root-owned file and forced to the helper by an sshd `Match User` block, with only the sudoers lines the enabled classes need. The sudoers lines use `*` for the one name, so the host side is wider than the broker's rules.
+- **The generated key** is made in the broker (ECDSA P-256) and goes only into the sealed secret; it is never returned, logged or audited. The agent-assisted setup text is for the owner's own agent, tells it never to ask for or enter the PirateBrig password and never to approve anything, and is a plan the owner reads first. An agent working on this repository still never installs a helper or runs `deploy/`.
+- **Unknown outcomes.** A typed change whose result is not known returns `outcome_unknown` and is never retried.
+- **Not verified:** a real Linux host, real Docker behind sudo, a real cluster and RBAC, a real AI agent following the text.
+
 ## Docker (ADR 038)
 
 One container runs the broker, the portal and the gateway under five fixed uids (broker 10001, portal 10002, gateway 10003, agent 10004, admin 10005), with `SingleAccountMode` off, so the broker's identity rules hold inside it: root and the broker's own uid are refused as agents, and an agent uid is refused on the admin socket. The separation rests on user ids and file permissions, not on separate containers. A kernel flaw, a root process in the container, Docker daemon access or read access to the volumes crosses it, and a copy of the data volume together with the key volume holds every stored credential.
