@@ -105,8 +105,8 @@ public sealed record ApproveRequest(string? Digest = null);
 public sealed record ProbeRequest(string Address, int Port = 22);
 public sealed record TokenRequest(string PrincipalId, string Label, int? ExpiresInDays = null);
 public sealed record ReconcileRequest(string Outcome);
-public sealed record NewConnectionRequest(string Id, string Type, string Name, JsonElement Config, string? Secret = null);
-public sealed record EditConnectionRequest(string? Name = null, JsonElement? Config = null, string? Secret = null, bool ClearSecret = false);
+public sealed record NewConnectionRequest(string Id, string Type, string Name, JsonElement Config, string? Secret = null, bool GenerateKey = false);
+public sealed record EditConnectionRequest(string? Name = null, JsonElement? Config = null, string? Secret = null, bool ClearSecret = false, bool GenerateKey = false);
 public sealed record CheckRequest(string Operation, JsonElement Arguments);
 public sealed record NewGrantRequest(string PrincipalId, string ConnectionId, string Operation, string Mode, bool AllowAll = false, bool RawShell = false, double? Hours = null, string Note = "");
 public sealed record OAuthStartRequest(string Id);
@@ -315,19 +315,20 @@ public static class SetupApp
         {
             if (r.Secret is { Length: > 64 * 1024 }) return Fail(400, ErrorCodes.InvalidArgument);
             var bytes = r.Secret is null ? null : Encoding.UTF8.GetBytes(r.Secret);
-            try { return await broker.CallAsync("admin.connections.create", new { id = r.Id, type = r.Type, name = r.Name, config = r.Config, secretBase64 = bytes is null ? null : Convert.ToBase64String(bytes) }, ct); }
+            try { return await broker.CallAsync("admin.connections.create", new { id = r.Id, type = r.Type, name = r.Name, config = r.Config, secretBase64 = bytes is null ? null : Convert.ToBase64String(bytes), generateKey = r.GenerateKey }, ct); }
             finally { if (bytes is not null) CryptographicOperations.ZeroMemory(bytes); }
         });
         api.MapPost("/gateway/connections/{id}", async (string id, EditConnectionRequest r, CancellationToken ct) =>
         {
             if (r.Secret is { Length: > 64 * 1024 }) return Fail(400, ErrorCodes.InvalidArgument);
             var bytes = r.Secret is null ? null : Encoding.UTF8.GetBytes(r.Secret);
-            try { return await broker.CallAsync("admin.connections.update", new { id, name = r.Name, config = r.Config, secretBase64 = bytes is null ? null : Convert.ToBase64String(bytes), clearSecret = r.ClearSecret }, ct); }
+            try { return await broker.CallAsync("admin.connections.update", new { id, name = r.Name, config = r.Config, secretBase64 = bytes is null ? null : Convert.ToBase64String(bytes), clearSecret = r.ClearSecret, generateKey = r.GenerateKey }, ct); }
             finally { if (bytes is not null) CryptographicOperations.ZeroMemory(bytes); }
         });
         api.MapPost("/gateway/connections/{id}/enabled", (string id, EnabledRequest r, CancellationToken ct) => broker.CallAsync("admin.connections.set_enabled", new { id, enabled = r.Enabled }, ct));
         api.MapDelete("/gateway/connections/{id}", (string id, CancellationToken ct) => broker.CallAsync("admin.connections.delete", new { id }, ct));
         api.MapPost("/gateway/connections/{id}/test", (string id, CancellationToken ct) => broker.CallAsync("admin.connections.test", new { id }, ct));
+        api.MapGet("/gateway/connections/{id}/ssh-setup", (string id, CancellationToken ct) => broker.CallAsync("admin.ssh.setup", new { id }, ct));
         api.MapPost("/gateway/connections/{id}/check", (string id, CheckRequest r, CancellationToken ct) => broker.CallAsync("admin.connections.check", new { id, operation = r.Operation, arguments = r.Arguments }, ct));
 
         // ---- who may do what, and for how long

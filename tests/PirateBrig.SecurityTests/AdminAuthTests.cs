@@ -41,6 +41,7 @@ public class AdminAuthTests
         Assert.Contains(AdminMethods.CredentialRegister, methods);
         Assert.Contains(AdminMethods.EmergencyStop, methods);
         Assert.Contains("admin.plan.approve", methods);
+        Assert.Contains("admin.ssh.setup", methods);
         Assert.Contains("admin.settings.set", methods);
         Assert.DoesNotContain("admin.auth.login", methods);
 

@@ -638,6 +638,34 @@ public sealed class SetupSiteTests
     }
 
     [Fact]
+    public async Task The_portal_makes_an_ssh_key_and_shows_the_setup_for_it_without_the_private_half()
+    {
+        await using var b = new TestBroker();
+        await using var site = await StartAsync(b.Options.AdminPipeName);
+        var config = new
+        {
+            address = "192.0.2.60", port = 22, username = "brig", fingerprint = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", authentication = "key", mode = "strict", resources = "allow",
+        };
+        var created = await site.PostAsync("/api/gateway/connections", new { id = "host", type = "ssh", name = "Host", config, generateKey = true });
+        Assert.Equal(HttpStatusCode.OK, created.Status);
+        var fingerprint = created.Body.GetProperty("publicKey").GetProperty("fingerprint").GetString();
+        Assert.StartsWith("SHA256:", fingerprint);
+
+        var setup = await site.GetAsync("/api/gateway/connections/host/ssh-setup");
+        Assert.Equal(HttpStatusCode.OK, setup.Status);
+        Assert.Equal(fingerprint, setup.Body.GetProperty("publicKey").GetProperty("fingerprint").GetString());
+        Assert.Contains("HARD RULES", setup.Body.GetProperty("instructions").GetString());
+        Assert.DoesNotContain("PRIVATE KEY", setup.Body.GetRawText());
+        Assert.DoesNotContain("PRIVATE KEY", (await site.GetAsync("/api/gateway/connections/host")).Body.GetRawText());
+        Assert.Equal(HttpStatusCode.NotFound, (await site.GetAsync("/api/gateway/connections/nobody/ssh-setup")).Status);
+
+        // A pasted secret and a made one together are refused, and the key stays as it was.
+        var both = await site.PostAsync("/api/gateway/connections/host", new { secret = "synthetic", generateKey = true });
+        Assert.Equal(HttpStatusCode.BadRequest, both.Status);
+        Assert.Equal(fingerprint, (await site.GetAsync("/api/gateway/connections/host/ssh-setup")).Body.GetProperty("publicKey").GetProperty("fingerprint").GetString());
+    }
+
+    [Fact]
     public async Task Connections_grants_approvals_and_agent_enrolment_work_through_typed_portal_routes()
     {
         await using var b = new TestBroker();

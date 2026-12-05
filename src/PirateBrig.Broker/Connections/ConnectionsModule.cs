@@ -592,8 +592,8 @@ public sealed class ConnectionsModule
     // ---------------------------------------------------------------- administration
 
     private sealed record IdArg(string Id);
-    private sealed record CreateArgs(string Id, string Type, string Name, JsonElement Config, string? SecretBase64 = null);
-    private sealed record UpdateArgs(string Id, string? Name = null, JsonElement? Config = null, string? SecretBase64 = null, bool ClearSecret = false);
+    private sealed record CreateArgs(string Id, string Type, string Name, JsonElement Config, string? SecretBase64 = null, bool GenerateKey = false);
+    private sealed record UpdateArgs(string Id, string? Name = null, JsonElement? Config = null, string? SecretBase64 = null, bool ClearSecret = false, bool GenerateKey = false);
     private sealed record EnabledArgs(string Id, bool Enabled);
     private sealed record CheckArgs(string Id, string Operation, JsonElement Arguments);
     private sealed record GrantArgs(string PrincipalId, string ConnectionId, string Operation, string Mode, bool AllowAll = false, bool RawShell = false, double? Hours = null, string Note = "");
@@ -615,6 +615,37 @@ public sealed class ConnectionsModule
         if (base64 is null) return null;
         if (base64.Length > ConnectionStore.MaxSecretBytes * 4 / 3 + 8) throw ToolException.Invalid("secretBase64");
         try { return Convert.FromBase64String(base64); } catch (FormatException) { throw ToolException.Invalid("secretBase64"); }
+    }
+
+    /// <summary>
+    /// The broker makes the key pair of an SSH connection when asked (ADR 046). Only an SSH connection that logs in with a key can have one, and it cannot be
+    /// combined with a secret the administrator pasted. The private half goes straight into the sealed secret; the caller zeroes it after storing.
+    /// </summary>
+    private static byte[] MakeKey(string type, JsonElement config, string? pasted, bool clear)
+    {
+        if (type != "ssh" || pasted is not null || clear) throw ToolException.Invalid("generateKey");
+        SshConnector.Config c;
+        try { c = SshConnector.ReadConfig(config); } catch (ToolException) { throw ToolException.Invalid("generateKey"); }
+        if (c.Authentication != "key") throw ToolException.Invalid("generateKey");
+        return SshKeys.GeneratePrivateKey();
+    }
+
+    /// <summary>The public half of the key a connection logs in with, or null when it has none the broker can read.</summary>
+    private SshKeys.PublicKey? SshKey(ConnectionRecord c)
+    {
+        if (c.Type != "ssh" || !c.HasSecret) return null;
+        var secret = Connections.LoadSecret(c.Id);
+        try { return secret is null ? null : SshKeys.PublicKeyOf(secret); }
+        finally { if (secret is not null) CryptographicOperations.ZeroMemory(secret); }
+    }
+
+    private object? SshPublicKey(ConnectionRecord c) =>
+        SshKey(c) is { } k ? new { algorithm = k.Algorithm, authorizedKey = k.AuthorizedKeysLine("piratebrig-" + SshSetup.Plain(c.Id)), fingerprint = k.Fingerprint } : null;
+
+    private static object? PublicKeyView(string type, byte[]? secret, string id)
+    {
+        if (type != "ssh" || secret is null) return null;
+        return SshKeys.PublicKeyOf(secret) is { } k ? new { algorithm = k.Algorithm, authorizedKey = k.AuthorizedKeysLine("piratebrig-" + SshSetup.Plain(id)), fingerprint = k.Fingerprint } : null;
     }
 
     private object Describe(ConnectionRecord c) => new
@@ -644,7 +675,28 @@ public sealed class ConnectionsModule
         {
             var c = Connections.Get(Check.Id(StrictJson.Read<IdArg>(p, "params").Id, "id")) ?? throw new ToolException(ErrorCodes.NotFound);
             // The configuration is shown to the administrator; the secret never leaves the broker.
-            return new { connection = Describe(c), config = Connections.LoadConfig(c.Id) };
+            return new { connection = Describe(c), config = Connections.LoadConfig(c.Id), publicKey = SshPublicKey(c) };
+        });
+        // What the owner's own AI agent needs to set up the host for an SSH connection: the public key (never the private one), the reviewed helper,
+        // the sudoers lines and the instructions, all worked out from the saved settings. Reads only; nothing is installed or contacted.
+        admin.Register("admin.ssh.setup", (p, _) =>
+        {
+            var c = Connections.Get(Check.Id(StrictJson.Read<IdArg>(p, "params").Id, "id")) ?? throw new ToolException(ErrorCodes.NotFound);
+            if (c.Type != "ssh") throw new ToolException(ErrorCodes.CapabilityUnavailable);
+            var config = SshConnector.ReadConfig(Connections.LoadConfig(c.Id));
+            // Only the strict mode runs the helper; the setup text would install something the connection never uses.
+            if (config.Mode != "strict") throw new ToolException(ErrorCodes.PreconditionFailed);
+            var setup = SshSetup.Build(new SshSetup.Input(c.Id, c.Name, config, SshKey(c)));
+            return new
+            {
+                connection = new { c.Id, c.Name, c.Revision },
+                account = setup.Account,
+                helper = new { path = setup.HelperPath, version = setup.HelperVersion, sha256 = setup.HelperSha256, bytes = setup.HelperBytes },
+                publicKey = setup.PublicKey is null ? null : new { algorithm = SshKey(c)!.Algorithm, authorizedKey = setup.PublicKey, fingerprint = setup.Fingerprint },
+                sudoers = new { needed = setup.NeedsSudoers, commands = setup.SudoersCommands, file = setup.SudoersFile },
+                sshdDropIn = setup.SshdDropIn, keyFile = setup.KeyFile, kubernetesRbac = setup.KubernetesRbac,
+                instructions = setup.Instructions,
+            };
         });
         admin.Register("admin.connections.create", (p, _) =>
         {
@@ -653,9 +705,12 @@ public sealed class ConnectionsModule
             var secret = Secret(a.SecretBase64);
             try
             {
+                var config = Normalize(connector, a.Config);
+                if (a.GenerateKey) secret = MakeKey(connector.Type, config, a.SecretBase64, clear: false);
                 if (connector.RequiresSecret && secret is not { Length: > 0 }) throw ToolException.Invalid("secretBase64");
                 RefuseApprovalBotToken(secret);
-                return new { connection = Describe(Connections.Create(Check.Id(a.Id, "id"), connector.Type, Check.Text(a.Name, "name", 80), Normalize(connector, a.Config), secret)) };
+                var created = Connections.Create(Check.Id(a.Id, "id"), connector.Type, Check.Text(a.Name, "name", 80), config, secret);
+                return new { connection = Describe(created), publicKey = a.GenerateKey ? PublicKeyView(created.Type, secret, created.Id) : null };
             }
             finally { if (secret is not null) CryptographicOperations.ZeroMemory(secret); }
         });
@@ -668,9 +723,12 @@ public sealed class ConnectionsModule
             try
             {
                 if (a.ClearSecret && connector.RequiresSecret) throw ToolException.Invalid("clearSecret");
-                RefuseApprovalBotToken(secret);
                 var config = a.Config is { } c ? Normalize(connector, c) : (JsonElement?)null;
-                return new { connection = Describe(Connections.Update(existing.Id, a.Name is null ? null : Check.Text(a.Name, "name", 80), config, secret, a.ClearSecret)) };
+                // A new key pair is a new secret: the old public key stops working on the host once the owner installs the new one.
+                if (a.GenerateKey) secret = MakeKey(existing.Type, config ?? Connections.LoadConfig(existing.Id), a.SecretBase64, a.ClearSecret);
+                RefuseApprovalBotToken(secret);
+                var updated = Connections.Update(existing.Id, a.Name is null ? null : Check.Text(a.Name, "name", 80), config, secret, a.ClearSecret);
+                return new { connection = Describe(updated), publicKey = a.GenerateKey ? PublicKeyView(updated.Type, secret, updated.Id) : null };
             }
             finally { if (secret is not null) CryptographicOperations.ZeroMemory(secret); }
         });

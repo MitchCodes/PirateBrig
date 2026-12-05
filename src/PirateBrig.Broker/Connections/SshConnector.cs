@@ -145,6 +145,9 @@ public sealed partial class SshConnector(ISshCommandRunner runner) : IConnector,
 
     private static Config Read(JsonElement config) => StrictJson.Read<Config>(config, "config");
 
+    /// <summary>The saved settings of a connection, for the setup text and the key checks.</summary>
+    internal static Config ReadConfig(JsonElement config) => Read(config);
+
     public JsonElement NormalizeConfig(JsonElement config)
     {
         Config c;
