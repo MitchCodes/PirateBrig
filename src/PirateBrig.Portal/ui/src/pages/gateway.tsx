@@ -1,11 +1,13 @@
 // Connections of every type: the list, the guided setup, and the page for one connection with its permissions.
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  browser, del, describe, get, post, slug, remaining, when, oauthRedirectUri, ID_PATTERN, FINGERPRINT, EMPTY_SSH, needsHostKeyConfirmation, sshConfig, sshFormFrom, demoConfig, demoFormFrom, TEMPORARY_CHOICES,
-  type ConnectorInfo, type GatewayConnection, type GatewayTest, type GrantRow, type Principal, type ProbeResult, type RuleCheckResult, type SshForm, type DemoForm, type OAuthReturn,
+  browser, del, describe, get, post, slug, remaining, when, oauthRedirectUri, ID_PATTERN, EMPTY_SSH, needsHostKeyConfirmation, sshConfig, sshFormFrom, demoConfig, demoFormFrom, TEMPORARY_CHOICES,
+  type ConnectorInfo, type GatewayConnection, type GatewayTest, type GrantRow, type Principal, type RuleCheckResult, type SshForm, type DemoForm, type OAuthReturn,
 } from "../api";
 import { FORMS, configFromValues, defaultValues, missing, secretFromValues, valuesFromConfig } from "../forms";
 import { SpecFields, type FormState } from "./connectorForm";
+import { HostSetup, RuleLines, SshFields } from "./sshHost";
+import { accessProblems } from "../sshAccess";
 import { Badge, Callout, Card, Check, Confirm, Empty, Field, Icon, PageHeader, Spinner, Tabs, useAction, useLoad, useToast, type Tone } from "../ui";
 
 type Go = (path: string) => void;
@@ -17,76 +19,7 @@ function useConnectors() {
   return useLoad<ConnectorInfo[]>("/connectors", d => d.connectors ?? [], []);
 }
 
-// ---------- the rule editors ----------
-
-function RuleLines({ label, hint, value, onChange, placeholder = "one pattern per line" }: { label: string; hint: string; value: string; onChange: (v: string) => void; placeholder?: string }) {
-  return (
-    <Field label={label} hint={hint}>
-      <textarea aria-label={label} className="rules" rows={5} spellCheck={false} value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder} />
-    </Field>
-  );
-}
-
-function SshFields({ f, set, secret, setSecret, editing }: { f: SshForm; set: (v: SshForm) => void; secret: string; setSecret: (v: string) => void; editing: boolean }) {
-  const act = useAction();
-  const [probe, setProbe] = useState<ProbeResult | null>(null);
-  const up = <K extends keyof SshForm>(k: K, v: SshForm[K]) => set({ ...f, [k]: v });
-  const fetched = !!f.fetched && f.fetched === f.fingerprint.trim();
-  return (
-    <>
-      <div className="grid">
-        <Field label="IP address" hint="An address, not a name, so nothing depends on DNS."><input aria-label="IP address" value={f.address} onChange={e => { up("address", e.target.value); setProbe(null); }} placeholder="192.168.1.20" /></Field>
-        <Field label="SSH port"><input aria-label="SSH port" inputMode="numeric" value={f.port} onChange={e => up("port", e.target.value)} /></Field>
-        <Field label="User on the host"><input aria-label="User on the host" value={f.username} onChange={e => up("username", e.target.value)} /></Field>
-        <Field label="Sign in with"><select aria-label="Sign in with" value={f.authentication} onChange={e => up("authentication", e.target.value as "key" | "password")}><option value="key">SSH private key</option><option value="password">Password</option></select></Field>
-      </div>
-      <Field label={f.authentication === "key" ? "Private key" : "Password"} hint={editing ? "Leave empty to keep the stored one. It is encrypted by the broker and never shown again." : "Encrypted by the broker and never shown again, here or to an agent."}>
-        <textarea aria-label="Secret" className="secret" autoComplete="off" spellCheck={false} rows={4} value={secret} onChange={e => setSecret(e.target.value)} />
-      </Field>
-
-      <h3>Host identity</h3>
-      <p className="muted small">The broker only talks to a host that proves it holds this key.</p>
-      {probe && !probe.reachable && <Callout tone="warn">Nothing answered as SSH on {probe.address}:{probe.port}. Check the address and port, or enter the fingerprint by hand.</Callout>}
-      <div className="row"><button className="btn secondary" disabled={act.busy || !f.address.trim()} onClick={() => act.run("Fetch host key", () => post<ProbeResult>("/connections/probe", { address: f.address.trim(), port: Number(f.port) || 22 }), r => { setProbe(r); if (r.fingerprint) set({ ...f, fingerprint: r.fingerprint, fetched: r.fingerprint, confirmed: false }); })}><Icon name="refresh" size={16} /> Fetch the key</button></div>
-      <Field label="Host key fingerprint" hint="SHA256:… as printed by the host." error={f.fingerprint && !FINGERPRINT.test(f.fingerprint.trim()) ? "That is not a SHA256 fingerprint." : null}>
-        <input aria-label="Host key fingerprint" value={f.fingerprint} onChange={e => set({ ...f, fingerprint: e.target.value, confirmed: false })} />
-      </Field>
-      {fetched && (
-        <Callout tone="warn" title="Compare before you continue">
-          This came from the network, so it proves nothing by itself. On the host run <code>ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code> and check it prints the same fingerprint.
-          <Check checked={f.confirmed} onChange={v => up("confirmed", v)}>I compared it with what the host itself shows, and it matches</Check>
-        </Callout>
-      )}
-
-      <h3>How commands run</h3>
-      <Field label="Mode" hint={f.mode === "strict" ? "A small reviewed program on the host runs each command directly, with no shell at all." : "Each command is quoted word by word and handed to the account's login shell."}>
-        <select aria-label="Mode" value={f.mode} onChange={e => up("mode", e.target.value as "standard" | "strict")}>
-          <option value="standard">Standard: quoted command through the login shell</option>
-          <option value="strict">Strict: the exec helper on the host, no shell</option>
-        </select>
-      </Field>
-      {f.mode === "strict" && (
-        <>
-          <Field label="Helper path on the host" hint="Where you installed piratebrig-exec. An absolute path."><input aria-label="Helper path on the host" value={f.helper} onChange={e => up("helper", e.target.value)} /></Field>
-          <Callout tone="info">Install the helper by hand first, as described in the target helper guide, and ideally pin this key to it as a forced command. The connection test reports whether the helper answers. A host without the helper refuses every command.</Callout>
-        </>
-      )}
-      {f.mode === "standard" && <p className="muted small">A login shell such as bash still reads its start-up files (~/.bashrc). A command allowed to write there can widen itself; strict mode avoids that.</p>}
-
-      <h3>Commands</h3>
-      <p>Agents send a command as a list of words, never as shell text. Each word is quoted exactly, so <code>;</code>, <code>|</code>, <code>$()</code> and <code>*</code> inside a word do nothing. Patterns are matched against the whole command exactly as it will run.</p>
-      <div className="grid">
-        <RuleLines label="Allowed commands" hint="Matching commands run at once. Anything else needs your approval." value={f.allow} onChange={v => up("allow", v)} />
-        <RuleLines label="Blocked commands" hint="Always refused, whatever else is granted, even an allow-all." value={f.deny} onChange={v => up("deny", v)} />
-      </div>
-      <Callout tone="info">Example allowed: <code>ls( -[la]+)? /var/log/[a-z.]+</code>, <code>systemctl status [a-z.-]+</code>. Example blocked: <code>rm .*</code>, <code>.*/etc/shadow.*</code>.</Callout>
-      <Callout tone="warn" title="Some programs run other programs">
-        A rule that allows <code>sh</code>, <code>env</code>, <code>find</code>, <code>awk</code>, an editor, <code>git</code>, <code>sudo</code> or an interpreter allows anything, because those can be told to run something else. A pattern cannot make that safe. The broker names such rules when you save and asks you to confirm.
-        <Check checked={f.acknowledgeRisky} onChange={v => up("acknowledgeRisky", v)}>I understand, allow rules that can run anything</Check>
-      </Callout>
-    </>
-  );
-}
+// ---------- the editors of each type ----------
 
 function DemoFields({ f, set }: { f: DemoForm; set: (v: DemoForm) => void }) {
   return (
@@ -143,7 +76,7 @@ const withoutSecrets = (d: Draft): Draft => ({ ...d, secret: "", form: { ...d.fo
 
 /** Why this draft cannot be sent yet, or null. */
 function blocker(info: ConnectorInfo, d: Draft, editing: boolean): string | null {
-  if (info.type === "ssh") return needsHostKeyConfirmation(d.ssh) ? "Confirm the host key first" : null;
+  if (info.type === "ssh") return needsHostKeyConfirmation(d.ssh) ? "Confirm the host key first" : accessProblems(d.ssh.access, { mode: d.ssh.mode, authentication: d.ssh.authentication })[0] ?? null;
   const spec = FORMS[info.type];
   return spec ? missing(spec, d.form.values, d.form.secrets, editing) : null;
 }
@@ -215,7 +148,8 @@ export function NewGatewayConnectionPage({ go }: { go: Go }) {
     try { config = configOf(info.type, d); } catch { toast(false, "The configuration is not valid JSON."); return; }
     const secret = secretOf(info.type, d);
     setD(withoutSecrets);
-    const r = await act.run("Create connection", () => post("/gateway/connections", { id, type: info.type, name: name.trim() || id, config, secret }));
+    const generateKey = info.type === "ssh" && d.ssh.authentication === "key" && d.ssh.keySource === "generate";
+    const r = await act.run("Create connection", () => post("/gateway/connections", { id, type: info.type, name: name.trim() || id, config, ...(generateKey ? { generateKey: true } : { secret }) }));
     if (r.ok) go("connections/" + id);
   }
 
@@ -263,11 +197,13 @@ export function NewGatewayConnectionPage({ go }: { go: Go }) {
 // ---------- one connection ----------
 
 const TABS = ["Overview", "Permissions", "Settings", "Rule tester"] as const;
+const SSH_TABS = ["Overview", "Permissions", "Settings", "Host setup", "Rule tester"] as const;
+type TabName = (typeof SSH_TABS)[number];
 
 export function GatewayConnectionPage({ id, go }: { id: string; go: Go }) {
   const act = useAction();
   const connectors = useConnectors();
-  const [tab, setTab] = useState<(typeof TABS)[number]>("Overview");
+  const [tab, setTab] = useState<TabName>("Overview");
   const [data, setData] = useState<{ connection: GatewayConnection; config: any } | null>(null);
   const [missing, setMissing] = useState(false);
   const [result, setResult] = useState<GatewayTest | null>(null);
@@ -291,7 +227,7 @@ export function GatewayConnectionPage({ id, go }: { id: string; go: Go }) {
       <PageHeader title={c.name} back={{ label: "Connections", onClick: () => go("connections") }}
         lead={<><code>{c.id}</code> · {info?.title ?? c.type} <Badge tone={stateTone(c)}>{c.enabled ? "On" : "Off"}</Badge></>}
         actions={<><button className="btn secondary" disabled={act.busy} onClick={test}><Icon name="refresh" size={16} /> Test</button><button className={"btn " + (c.enabled ? "secondary" : "primary")} disabled={act.busy} onClick={toggle}>{c.enabled ? "Switch off" : "Switch on"}</button></>} />
-      <Tabs tabs={TABS} value={tab} onChange={setTab} />
+      <Tabs tabs={c.type === "ssh" ? SSH_TABS : TABS} value={tab} onChange={setTab} />
 
       {tab === "Overview" && (
         <>
@@ -301,9 +237,14 @@ export function GatewayConnectionPage({ id, go }: { id: string; go: Go }) {
                 <li className={result.ok ? "done" : "failed"}><Icon name={result.ok ? "check" : "alert"} size={16} /> <strong>{result.ok ? "Works" : "Does not work"}</strong> <span>{result.reason ?? result.detail ?? ""}</span></li>
                 {result.hostKey && <li className={result.hostKey === "verified" ? "done" : result.hostKey === "failed" ? "failed" : ""}><Icon name="check" size={16} /> <strong>Host key</strong> <span>{result.hostKey}</span></li>}
                 {result.quoting && <li className={result.quoting === "exact" ? "done" : "failed"}><Icon name="check" size={16} /> <strong>Quoting</strong> <span>{result.quoting === "exact" ? "the login shell returns every test word unchanged" : result.quoting}</span></li>}
+                {result.helperReviewed && <li className={result.helperReviewed === "matches" ? "done" : "failed"}><Icon name="check" size={16} /> <strong>Helper</strong> <span>{result.helperReviewed === "matches" ? "the reviewed helper" : result.helperReviewed === "older" ? "an older helper than this broker expects" : result.helperReviewed === "differs" ? "not the reviewed helper" : "not confirmed"}</span></li>}
+                {result.typedOperations && <li className={result.typedOperations === "ready" ? "done" : "failed"}><Icon name="check" size={16} /> <strong>Typed actions</strong> <span>{result.typedOperations === "ready" ? "ready" : "not ready: " + (result.reason ?? "the helper has to match first")}</span></li>}
               </ul>
             )}
           </Card>
+          {c.type === "ssh" && data.config?.mode === "strict" && (!result || result.helperReviewed !== "matches") && (
+            <Callout tone="info" title="Set up the host">The host needs the reviewed helper, an account for it and the public key. Your own AI agent can do that from the steps on the Host setup tab. <div className="row"><button className="btn secondary" onClick={() => setTab("Host setup")}>Open Host setup</button></div></Callout>
+          )}
           {info?.oauth && <GoogleSignIn connection={c} info={info} />}
           <Card title="Facts">
             <dl className="facts">
@@ -325,6 +266,7 @@ export function GatewayConnectionPage({ id, go }: { id: string; go: Go }) {
 
       {tab === "Permissions" && info && <Permissions connection={c} info={info} />}
       {tab === "Settings" && info && <Settings key={c.revision} connection={c} config={data.config} info={info} onSaved={load} />}
+      {tab === "Host setup" && c.type === "ssh" && <HostSetup connection={c} config={data.config} result={result} onTest={test} onChanged={load} />}
       {tab === "Rule tester" && info && <RuleTester connection={c} info={info} />}
     </>
   );
@@ -430,8 +372,10 @@ function Settings({ connection, config, info, onSaved }: { connection: GatewayCo
     <Card title="Settings">
       <Field label="Name"><input aria-label="Name" value={name} onChange={e => setName(e.target.value)} /></Field>
       <Fields info={info} d={d} set={setD} editing />
-      <p className="muted small">Saving counts as a change: any approval that was waiting for the earlier version is cancelled.</p>
-      <div className="row"><button className="btn primary" disabled={act.busy || !!why} onClick={save}>{act.running === "Save" ? <><Spinner label="Saving" />Saving…</> : "Save"}</button>{why && <span className="muted small">{why}</span>}</div>
+      <div className="savebar">
+        <button className="btn primary" disabled={act.busy || !!why} onClick={save}>{act.running === "Save" ? <><Spinner label="Saving" />Saving…</> : "Save"}</button>
+        <span className="muted small">{why ?? "Saving counts as a change: any approval that was waiting for the earlier version is cancelled."}</span>
+      </div>
     </Card>
   );
 }
@@ -442,14 +386,15 @@ function RuleTester({ connection, info }: { connection: GatewayConnection; info:
   const [words, setWords] = useState("");
   const [json, setJson] = useState("{}");
   const [result, setResult] = useState<RuleCheckResult | null>(null);
-  const ssh = info.type === "ssh";
+  // Only an SSH command is typed as words; every other operation, typed SSH actions included, takes its arguments as JSON.
+  const ssh = info.type === "ssh" && operation === "exec";
   const run = () => {
     let args: unknown;
     try { args = ssh ? { argv: words.replace(/\n+$/, "").split("\n") } : JSON.parse(json); } catch { return; }
     return act.run("Check", () => post<RuleCheckResult>(`/gateway/connections/${connection.id}/check`, { operation, arguments: args }), setResult);
   };
-  const tone = (v: string): Tone => (v === "listed" ? "ok" : v === "blocked" ? "bad" : "warn");
-  const label = (v: string) => (v === "listed" ? "Runs at once" : v === "blocked" ? "Always refused" : "Needs your approval");
+  const tone = (v: string): Tone => (v === "listed" ? "ok" : v === "blocked" ? "bad" : v === "review" ? "info" : "warn");
+  const label = (v: string) => (v === "listed" ? "Runs at once" : v === "blocked" ? "Always refused" : v === "review" ? "A person decides every time" : "Needs your approval");
   return (
     <Card title="Rule tester">
       <p>Shows what would happen to a call, without running it.</p>
@@ -463,6 +408,7 @@ function RuleTester({ connection, info }: { connection: GatewayConnection; info:
           <p><Badge tone={tone(result.verdict)}>{label(result.verdict)}</Badge> {result.reason && <span className="muted">{result.reason}</span>}</p>
           <pre>{result.summary}</pre>
           {result.verdict !== result.underAllowAll && <p className="muted small">With an unrestricted grant: {label(result.underAllowAll).toLowerCase()}.</p>}
+          {result.verdict === "review" && <p className="muted small">This setting is Review: even an agent with an unrestricted grant waits for a person, and the approval covers this one request only.</p>}
         </div>
       )}
     </Card>

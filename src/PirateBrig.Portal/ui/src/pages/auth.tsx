@@ -27,7 +27,7 @@ export function FirstRun({ state, onDone }: { state: BootstrapState; onDone: () 
         {!installed && <Callout tone="warn">The broker and adapter are not in this folder yet. Run <code>scripts/publish.ps1</code> from the repository first.</Callout>}
         <Check checked={demo} onChange={setDemo}>Include a demo connection type, so you can try things without a real host</Check>
         <Callout tone="info" title="Local mode">
-          Your AI agents run as the same account as the broker, so the administrator password you set next is what keeps an agent from changing this setup or approving its own changes. For stronger separation, install the broker on a server instead; see <code>docs/DEPLOYMENT.md</code>.
+          Your AI agents run as the same account as the broker, so the administrator password you set next is what keeps an agent from changing this setup or approving its own changes. For stronger separation, run the broker as an account of its own on a server instead, so agents cannot reach its files.
         </Callout>
         <div className="row">
           <button className="btn primary" disabled={act.busy || !installed || !!state.insideCheckout} onClick={setUp}>Set up and start</button>

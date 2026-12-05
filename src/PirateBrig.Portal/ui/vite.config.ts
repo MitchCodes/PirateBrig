@@ -5,7 +5,7 @@ import react from "@vitejs/plugin-react";
 export default defineConfig(({ mode }) => ({
   plugins: [react()],
   build: { outDir: "../wwwroot", emptyOutDir: true },
-  // Only while testing, forms.test.ts may read the broker's connector sources to check that every form field is a setting the broker knows.
-  server: { host: "127.0.0.1", port: 5175, proxy: { "/api": { target: "http://127.0.0.1:5174", changeOrigin: false } }, ...(mode === "test" ? { fs: { allow: ["../.."] } } : {}) },
+  // Only while testing, the tests may read the broker's connector sources (every form field must be a setting the broker knows) and the shared path examples in tests/fixtures.
+  server: { host: "127.0.0.1", port: 5175, proxy: { "/api": { target: "http://127.0.0.1:5174", changeOrigin: false } }, ...(mode === "test" ? { fs: { allow: ["../../.."] } } : {}) },
   test: { environment: "jsdom", globals: false },
 }));

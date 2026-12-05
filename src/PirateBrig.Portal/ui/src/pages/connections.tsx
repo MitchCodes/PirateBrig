@@ -280,7 +280,7 @@ export function NewConnectionPage({ go, status }: { go: Go; status: BrokerStatus
           <h3>Services to watch</h3>
           <p className="muted small">Only the systemd units you list here can be read or restarted.</p>
           <ServicesEditor value={d.services} onChange={v => set("services", v)} />
-          <Callout tone="info">The host needs the small reviewed helper installed by hand before the broker can read it. See <code>docs/TARGET_HELPER.md</code>.</Callout>
+          <Callout tone="info">The host needs the small reviewed helper programs installed by hand, by you and not by an agent, before the broker can read it: copy them to the host owned by root, and pin the broker's key to them as forced commands. For a host you want agents to manage, add it as an SSH connection instead: your own AI agent can set it up from the steps on its Host setup tab.</Callout>
         </Card>
       )}
 

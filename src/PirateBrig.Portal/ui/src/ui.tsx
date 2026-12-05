@@ -262,3 +262,63 @@ export function Dialog(props: { title: string; children: ReactNode; onClose: () 
     </div>
   );
 }
+
+// ---------- access controls (ADR 043) ----------
+
+export type TriMode = "off" | "allow" | "review";
+const TRI_LABELS: Record<TriMode, string> = { off: "Off", allow: "Allow", review: "Review" };
+const TRI_ORDER: TriMode[] = ["off", "allow", "review"];
+
+/**
+ * Off, Allow or Review for one kind of action. It is a radio group: one stop for the keyboard, arrows move and choose.
+ * "caution" draws Allow in a warning colour, for actions that change or remove things.
+ */
+export function TriState(props: { label: string; value: TriMode; onChange: (v: TriMode) => void; disabled?: boolean; caution?: boolean; labelledBy?: string }) {
+  const refs = useRef<(HTMLButtonElement | null)[]>([]);
+  const move = (from: number, step: number) => {
+    const to = (from + step + TRI_ORDER.length) % TRI_ORDER.length;
+    props.onChange(TRI_ORDER[to]);
+    refs.current[to]?.focus();
+  };
+  return (
+    <div className={"tri" + (props.disabled ? " disabled" : "") + (props.caution ? " caution" : "")} role="radiogroup" aria-label={props.label} aria-labelledby={props.labelledBy} aria-disabled={props.disabled || undefined}>
+      {TRI_ORDER.map((m, i) => (
+        <button key={m} type="button" role="radio" aria-checked={props.value === m} disabled={props.disabled} tabIndex={props.value === m ? 0 : -1}
+          ref={el => { refs.current[i] = el; }} className={"tri-" + m + (props.value === m ? " on" : "")}
+          onClick={() => props.onChange(m)}
+          onKeyDown={e => {
+            if (e.key === "ArrowRight" || e.key === "ArrowDown") { e.preventDefault(); move(i, 1); }
+            else if (e.key === "ArrowLeft" || e.key === "ArrowUp") { e.preventDefault(); move(i, -1); }
+          }}>
+          {TRI_LABELS[m]}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** A list of short values that can be added to and removed from, each checked as it is typed. */
+export function ListEditor(props: { label: string; values: string[]; onChange: (v: string[]) => void; check?: (v: string) => string | null; placeholder?: string; addLabel?: string; max?: number; disabled?: boolean; mono?: boolean }) {
+  const { values, onChange } = props;
+  return (
+    <div className="list-editor" role="group" aria-label={props.label}>
+      {values.map((v, i) => {
+        const problem = props.check?.(v) ?? null;
+        return (
+          <div key={i} className={"list-row" + (problem ? " invalid" : "")}>
+            <input aria-label={`${props.label} ${i + 1}`} aria-invalid={!!problem} className={props.mono ? "mono" : undefined} value={v} disabled={props.disabled} placeholder={props.placeholder} spellCheck={false}
+              onChange={e => onChange(values.map((x, j) => (j === i ? e.target.value : x)))} />
+            <button type="button" className="btn ghost small" disabled={props.disabled} aria-label={`Remove ${props.label} ${i + 1}`} onClick={() => onChange(values.filter((_, j) => j !== i))}><Icon name="trash" size={14} /></button>
+            {problem && <small className="error">{problem}</small>}
+          </div>
+        );
+      })}
+      <div><button type="button" className="btn secondary small" disabled={props.disabled || (props.max !== undefined && values.length >= props.max)} onClick={() => onChange([...values, ""])}><Icon name="plus" size={14} /> {props.addLabel ?? "Add"}</button></div>
+    </div>
+  );
+}
+
+/** Text that can be folded away: for long instructions, lists of protected paths and advanced settings. A native details element, so it works without scripts. */
+export function Disclosure(props: { summary: ReactNode; children: ReactNode; open?: boolean; className?: string }) {
+  return <details className={"disclosure" + (props.className ? " " + props.className : "")} open={props.open}><summary>{props.summary}</summary><div className="disclosure-body">{props.children}</div></details>;
+}

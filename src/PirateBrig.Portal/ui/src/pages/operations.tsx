@@ -63,14 +63,15 @@ function AgentRequests({ engaged, onChanged, refreshKey }: { engaged: boolean; o
           <p>The exact arguments the agent sent, which is what will run if you approve:</p>
           <pre>{JSON.stringify(open.arguments, null, 2)}</pre>
           {open.digestRequired && <Callout tone="warn" title="This request can change or destroy things">Read the arguments above before you approve. Your approval is tied to this exact request (<code>{open.approval.digest.slice(0, 19)}…</code>): if it changed in the meantime, nothing is approved.</Callout>}
+          {open.review && <Callout tone="info" title="Set to Review">This connection's settings say a person decides every request of this kind. Your approval covers this one request, exactly as shown, and nothing can be remembered or allowed for a while.</Callout>}
           {engaged && <Callout tone="danger">The emergency stop is engaged, so nothing can be approved.</Callout>}
           <div className="row wrap">
             <button className="btn primary" disabled={act.busy || engaged} onClick={() => decide(true, "once", "Approve")}>Approve once</button>
-            {open.remember && <button className="btn secondary" disabled={act.busy || engaged} onClick={() => decide(true, "remember", "Approve and remember")}>Always allow exactly this</button>}
-            <span className="inline-field"><button className="btn secondary" disabled={act.busy || engaged || !(Number(hours) >= 1 && Number(hours) <= 72)} onClick={() => decide(true, "hours", "Approve for hours")}>Allow this agent anything on this connection for</button><input aria-label="Hours" inputMode="numeric" value={hours} onChange={e => setHours(e.target.value)} /> h</span>
+            {open.remember && !open.review && <button className="btn secondary" disabled={act.busy || engaged} onClick={() => decide(true, "remember", "Approve and remember")}>Always allow exactly this</button>}
+            {!open.review && <span className="inline-field"><button className="btn secondary" disabled={act.busy || engaged || !(Number(hours) >= 1 && Number(hours) <= 72)} onClick={() => decide(true, "hours", "Approve for hours")}>Allow this agent anything on this connection for</button><input aria-label="Hours" inputMode="numeric" value={hours} onChange={e => setHours(e.target.value)} /> h</span>}
             <button className="btn secondary" disabled={act.busy} onClick={() => decide(false, "deny", "Deny")}>Deny</button>
           </div>
-          {open.pattern && words.length > 1 && (
+          {open.pattern && !open.review && words.length > 1 && (
             <div className="pattern-editor">
               <h3>Or allow a pattern, so the next one needs no approval</h3>
               <p className="muted small">For a command like this one where only some words change (a service name, a number of lines). Choose which words may change. Every word keeps its place and there is no way to add words after the last one: <strong>only the words you open can differ, and each is one plain word</strong> (no spaces, quotes, slashes or leading dash). The command is allowed for every agent with permission on this connection. Blocked rules still win.</p>

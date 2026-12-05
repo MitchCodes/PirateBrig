@@ -229,7 +229,7 @@ export function ClientsPage({ state, status, go }: { state: BootstrapState; stat
       )}
 
       <Card title="Over HTTPS with a token">
-        {!gatewayOn && <Callout tone="info">The HTTPS gateway is not enabled on this broker. Tokens can be created now and will work once the gateway is installed and its account is listed in the startup file. See <code>docs/DEPLOYMENT.md</code>.</Callout>}
+        {!gatewayOn && <Callout tone="info">The HTTPS gateway is not enabled on this broker. Tokens can be created now and will work once the gateway is installed and its account is listed in the broker's startup file, with a certificate and the list of host names it answers to.</Callout>}
         <p>For clients that cannot use SSH. A token is a secret the client keeps: anyone who copies it is that client until you revoke it. Prefer SSH where you can.</p>
         {tokens.data.length > 0 && (
           <table>

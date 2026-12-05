@@ -9,7 +9,7 @@ const TROUBLE: [string, string][] = [
   ["\"agent not enrolled\" or \"token rejected\"", "The name or token does not match an enrolled agent, or the agent was revoked. Check the name on the AI clients page. A token is shown once; enrol again or create a new token if it was lost."],
   ["A call answers approval_required", "That is the design for Ask rules. The agent should call approval_wait with the request id. Decide in Approvals in this portal, or in the chat channel you set up. Nothing the agent sends can approve it."],
   ["The adapter cannot reach the broker", "The broker is not running, or the client runs as a different operating-system account than the one listed for agents. On a server or in Docker, the account is fixed; on this PC, start the broker from the portal's start page."],
-  ["HTTPS: certificate or Host errors", "The gateway only answers to names in its allowed hosts list, and needs a certificate that the client trusts. Use the address you put in that list, and see the gateway section of docs/DEPLOYMENT.md."],
+  ["HTTPS: certificate or Host errors", "The gateway only answers to names in its allowed hosts list, and needs a certificate that the client trusts. Use the address you put in that list, and make sure the certificate was issued for it."],
   ["Docker: garbled output or the client hangs", "docker exec was started with -t. Use -i only: the protocol travels over standard input and output."],
 ];
 
@@ -56,7 +56,7 @@ export function ConnectAgentPage({ state, status, go }: { state: BootstrapState;
           {methodId === "gateway" && (
             <>
               <Field label="Gateway address" hint="Where the client reaches the gateway. It must end in /mcp."><input aria-label="Gateway address" value={gatewayUrl} onChange={e => setGatewayUrl(e.target.value.trim())} /></Field>
-              {!gatewayOn && <Callout tone="info">The gateway does not look enabled on this broker. It needs its own account, a certificate and a list of allowed host names; see <code>docs/DEPLOYMENT.md</code>{state.mode === "container" ? <> and <code>docs/DOCKER.md</code></> : null}.</Callout>}
+              {!gatewayOn && <Callout tone="info">The gateway does not look enabled on this broker. It needs its own account, a certificate and a list of allowed host names{state.mode === "container" ? ", which the container image takes from its PIRATEBRIG_ settings" : ""}.</Callout>}
             </>
           )}
         </Card>

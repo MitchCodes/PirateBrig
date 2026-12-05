@@ -1,4 +1,5 @@
 // Thin client for the portal API. Errors are the broker's closed codes and fixed messages; nothing else is shown.
+import { accessConfig, accessFrom, EMPTY_ACCESS, type SshAccess } from "./sshAccess";
 
 export type ApiError = { code: string; message: string };
 export type ApiResult<T> = { ok: true; data: T } | { ok: false; error: ApiError; detail?: unknown; status?: number };
@@ -249,7 +250,7 @@ export type ApprovalRow = {
   id: string; principalId: string; connectionId: string; operation: string; digest: string; summary: string; reason: string; risk: number;
   state: string; createdAt: string; expiresAt: string; decidedAt?: string | null; decidedBy?: string | null; decision?: string | null;
 };
-export type ApprovalDetail = { approval: ApprovalRow; arguments: unknown; remember: boolean; pattern?: boolean; digestRequired: boolean };
+export type ApprovalDetail = { approval: ApprovalRow; arguments: unknown; remember: boolean; pattern?: boolean; digestRequired: boolean; /** The connection says a person must decide this one request, so it can be approved once and no other way. */ review?: boolean };
 
 /**
  * What a word left open in an allowed command may be. These mirror the broker's rules, which are the ones that count (the broker refuses
@@ -262,8 +263,19 @@ export const OPEN_WORD_RULES: Record<Exclude<WordChoice, "exact">, { label: stri
   number: { label: "any number", test: /^[0-9]{1,9}$/ },
 };
 export const MAX_OPEN_WORDS = 4;
-export type RuleCheckResult = { verdict: "listed" | "unlisted" | "blocked"; summary: string; reason?: string | null; underAllowAll: "listed" | "unlisted" | "blocked" };
-export type GatewayTest = { ok: boolean; reachable?: boolean; hostKey?: string; authenticated?: boolean | null; quoting?: string; reason?: string | null; detail?: string };
+export type Verdict = "listed" | "unlisted" | "blocked" | "review";
+export type RuleCheckResult = { verdict: Verdict; summary: string; reason?: string | null; underAllowAll: Verdict };
+export type GatewayTest = {
+  ok: boolean; reachable?: boolean; hostKey?: string; authenticated?: boolean | null; quoting?: string; reason?: string | null; detail?: string;
+  /** Strict SSH: whether the helper on the host is the reviewed one, and whether the typed operations can run. */
+  helper?: string | null; helperReviewed?: "matches" | "differs" | "older" | "unknown"; helperDigest?: string | null; expectedHelperDigest?: string; expectedHelperVersion?: string; typedOperations?: "ready" | "not_ready" | null;
+};
+export type PublicKey = { algorithm: string; authorizedKey: string; fingerprint: string };
+export type SshSetupInfo = {
+  connection: { id: string; name: string; revision: number }; account: string;
+  helper: { path: string; version: string; sha256: string; bytes: number };
+  publicKey?: PublicKey; sudoers: { needed: boolean; commands: string[]; file: string }; sshdDropIn: string; keyFile: string; kubernetesRbac?: string; instructions: string;
+};
 
 export const RISK_NAMES = ["read", "write", "destructive", "unbounded"] as const;
 export const riskLabel = (n: number) => RISK_NAMES[n] ?? "unknown";
@@ -278,21 +290,28 @@ export function remaining(iso: string | null | undefined, now = Date.now()) {
 }
 
 /** "fetched" is the fingerprint the broker read from the network, if the administrator used that; it must be confirmed against the host before saving. */
-export type SshForm = { address: string; port: string; username: string; fingerprint: string; authentication: "key" | "password"; allow: string; deny: string; acknowledgeRisky: boolean; fetched: string; confirmed: boolean; mode: "standard" | "strict"; helper: string };
+export type SshForm = {
+  address: string; port: string; username: string; fingerprint: string; authentication: "key" | "password"; allow: string; deny: string; acknowledgeRisky: boolean; fetched: string; confirmed: boolean; mode: "standard" | "strict"; helper: string;
+  /** What the broker may look at and change on the host (ADR 043). */
+  access: SshAccess;
+  /** For a new key sign-in: let PirateBrig make the key pair (the private half never leaves the broker), or paste one. */
+  keySource: "generate" | "paste";
+};
 export const DEFAULT_HELPER = "/usr/local/sbin/piratebrig-exec";
-export const EMPTY_SSH: SshForm = { address: "", port: "22", username: "", fingerprint: "", authentication: "key", allow: "", deny: "", acknowledgeRisky: false, fetched: "", confirmed: false, mode: "standard", helper: DEFAULT_HELPER };
+export const EMPTY_SSH: SshForm = { address: "", port: "22", username: "", fingerprint: "", authentication: "key", allow: "", deny: "", acknowledgeRisky: false, fetched: "", confirmed: false, mode: "standard", helper: DEFAULT_HELPER, access: EMPTY_ACCESS, keySource: "generate" };
 export const needsHostKeyConfirmation = (f: SshForm) => !!f.fetched && f.fetched === f.fingerprint.trim() && !f.confirmed;
 const lines = (text: string) => text.split("\n").map(l => l.trim()).filter(Boolean);
 /** "mode" and "helper" are sent only for strict mode, so a standard connection's document is unchanged. */
 export const sshConfig = (f: SshForm) => ({
   address: f.address.trim(), port: Number(f.port) || 22, username: f.username.trim(), fingerprint: f.fingerprint.trim(), authentication: f.authentication,
-  allow: lines(f.allow), deny: lines(f.deny), acknowledgeRisky: f.acknowledgeRisky,
+  allow: lines(f.allow), deny: lines(f.deny), acknowledgeRisky: f.acknowledgeRisky || f.access.allowEverything,
   ...(f.mode === "strict" ? { mode: "strict", helper: f.helper.trim() || DEFAULT_HELPER } : {}),
+  ...accessConfig(f.access),
 });
 export const sshFormFrom = (c: any): SshForm => ({
   address: c.address ?? "", port: String(c.port ?? 22), username: c.username ?? "", fingerprint: c.fingerprint ?? "", authentication: c.authentication === "password" ? "password" : "key",
   allow: (c.allow ?? []).join("\n"), deny: (c.deny ?? []).join("\n"), acknowledgeRisky: !!c.acknowledgeRisky, fetched: "", confirmed: false,
-  mode: c.mode === "strict" ? "strict" : "standard", helper: c.helper ?? DEFAULT_HELPER,
+  mode: c.mode === "strict" ? "strict" : "standard", helper: c.helper ?? DEFAULT_HELPER, access: accessFrom(c), keySource: "paste",
 });
 export type DemoForm = { allowedKeys: string; blockedKeys: string };
 export const demoConfig = (f: DemoForm) => ({ allowedKeys: lines(f.allowedKeys), blockedKeys: lines(f.blockedKeys) });

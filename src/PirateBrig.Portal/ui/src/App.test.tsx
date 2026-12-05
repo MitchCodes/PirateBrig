@@ -520,6 +520,9 @@ describe("new connection of any type", () => {
 
     fireEvent.change(screen.getByLabelText("IP address"), { target: { value: "192.0.2.20" } });
     fireEvent.change(screen.getByLabelText("User on the host"), { target: { value: "brig" } });
+    // PirateBrig makes the key by default; pasting one is the other choice.
+    expect(screen.queryByLabelText("Secret")).toBeNull();
+    fireEvent.click(screen.getByLabelText(/I have a private key to paste/));
     fireEvent.change(screen.getByLabelText("Secret"), { target: { value: "-----BEGIN KEY-----synthetic" } });
     fireEvent.change(screen.getByLabelText("Allowed commands"), { target: { value: "ls -la /var/log/[a-z.]+\n\nuptime\n" } });
     fireEvent.change(screen.getByLabelText("Blocked commands"), { target: { value: "rm .*" } });
