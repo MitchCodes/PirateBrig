@@ -28,6 +28,8 @@
 # Version 2 requests ({"v": 2, "op": "..."}) are answered {"v": 2, "helper": "2.0.0", "ok": true, "result": {...}} or
 # {"v": 2, "helper": "2.0.0", "error": "<code>"}. They are a closed list, each with its own closed set of fields:
 #   hello          who this is: version, the sha256 of this very file, and the operations it knows. Changes nothing.
+#   exec           the same as a version 1 request, plus "profile": "default" or "kube". The kube profile gives the program the
+#                  account's own home and its kubeconfig (HOME and KUBECONFIG, both fixed here); it is for kubectl and nothing else.
 #   sys.resources  a read-only snapshot of processor, memory, swap, disks, network counters, load and uptime from /proc and statvfs.
 # A version 1 request is answered exactly as before. A helper older than 2.0.0 answers a version 2 request with bad_request.
 #
@@ -54,7 +56,7 @@ MIN_OUTPUT = 4096
 MAX_OUTPUT = 4 * 1024 * 1024
 FORCED = re.compile(r"^'(/[A-Za-z0-9_./-]{1,200})' '([A-Za-z0-9+/=]{1,%d})'$" % MAX_REQUEST)
 REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "vfat", "exfat", "ntfs", "ntfs3"}
-OPERATIONS = ("hello", "sys.resources")
+OPERATIONS = ("hello", "exec", "sys.resources")
 ENVIRONMENT = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "HOME": "/", "SHELL": "/usr/sbin/nologin"}
 
 
@@ -99,8 +101,8 @@ def decode(word):
     return data
 
 
-def parse(data):
-    if set(data) - {"v", "argv", "timeoutSeconds", "maxBytes"} or data.get("v") != 1:
+def parse(data, version=1, extra=()):
+    if set(data) - {"v", "argv", "timeoutSeconds", "maxBytes"} - set(extra) or data.get("v") != version:
         refuse()
     argv = data.get("argv")
     timeout = data.get("timeoutSeconds")
@@ -200,12 +202,23 @@ def op_resources(_):
     }
 
 
-HANDLERS = {"hello": op_hello, "sys.resources": op_resources}
+
+
+
+def op_exec(data):
+    argv, timeout, max_bytes = parse(data, version=2, extra=("op", "profile"))
+    profile = data.get("profile", "default")
+    if profile not in ("default", "kube"):
+        refuse()
+    return run_program(argv, timeout, max_bytes, kube_environment() if profile == "kube" else ENVIRONMENT)
+
+
+HANDLERS = {"hello": op_hello, "exec": op_exec, "sys.resources": op_resources}
 
 
 def version_two(data):
     """A closed table of operations. A field this helper does not know, or an operation it does not have, is refused."""
-    if set(data) - {"v", "op"} or data.get("op") not in HANDLERS:
+    if data.get("op") not in HANDLERS or (data["op"] != "exec" and set(data) - {"v", "op"}):
         refuse()
     try:
         result = HANDLERS[data["op"]](data)
@@ -218,20 +231,26 @@ def version_two(data):
     sys.exit(0)
 
 
-def main():
-    data = decode(request_word())
-    if data.get("v") == 2:
-        version_two(data)
-    argv, timeout, max_bytes = parse(data)
+def kube_environment():
+    """The account's own home and kubeconfig, worked out here from the passwd entry and never from the request or the caller's environment."""
+    import pwd
+    home = pwd.getpwuid(os.getuid()).pw_dir
+    if not isinstance(home, str) or not home.startswith("/") or "\x00" in home:
+        refuse()
+    return dict(ENVIRONMENT, HOME=home, KUBECONFIG=home.rstrip("/") + "/.kube/config")
+
+
+def run_program(argv, timeout, max_bytes, environment):
+    """Runs one program from an argument list and returns what the answer carries. There is no shell."""
     program = argv[0]
     if not os.path.isfile(program) or not os.access(program, os.X_OK):
-        answer({"status": 127, "signal": None, "stdout": "", "stderr": "", "truncated": False, "timedOut": False})
+        return {"status": 127, "signal": None, "stdout": "", "stderr": "", "truncated": False, "timedOut": False}
     cap = max(256, max_bytes // 12)
     try:
         proc = subprocess.Popen(argv, shell=False, executable=program, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                cwd="/", env=ENVIRONMENT, close_fds=True, start_new_session=True)
+                                cwd="/", env=environment, close_fds=True, start_new_session=True)
     except OSError:
-        answer({"status": 126, "signal": None, "stdout": "", "stderr": "", "truncated": False, "timedOut": False})
+        return {"status": 126, "signal": None, "stdout": "", "stderr": "", "truncated": False, "timedOut": False}
 
     out = {proc.stdout: bytearray(), proc.stderr: bytearray()}
     truncated = False
@@ -278,14 +297,22 @@ def main():
     sig = None
     if status is not None and status < 0:
         sig, status = -status, None
-    answer({
+    return {
         "status": status,
         "signal": sig,
         "stdout": bytes(out[proc.stdout]).decode("utf-8", "replace"),
         "stderr": bytes(out[proc.stderr]).decode("utf-8", "replace"),
         "truncated": truncated,
         "timedOut": timed_out,
-    })
+    }
+
+
+def main():
+    data = decode(request_word())
+    if data.get("v") == 2:
+        version_two(data)
+    argv, timeout, max_bytes = parse(data)
+    answer(run_program(argv, timeout, max_bytes, ENVIRONMENT))
 
 
 if __name__ == "__main__":

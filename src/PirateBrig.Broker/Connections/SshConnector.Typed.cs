@@ -39,6 +39,21 @@ public sealed partial class SshConnector
         new("docker_delete", "Remove a Docker container or image",
             "Remove one stopped container (remove_container) or one image (remove_image) on the remote host of the SSH connection you name. Never forced, and a container's volumes are never removed. A running container, or an image in use, is refused by Docker.",
             Schema.Element(Schema.Obj(["action"], ("action", Schema.Enum(["remove_container", "remove_image"])), ("container", Schema.Str(128, "For remove_container.")), ("image", Schema.Str(255, "For remove_image.")))), Risk.Destructive, false),
+        new("kubernetes_read", "Look at a Kubernetes cluster",
+            "Read-only look at the Kubernetes cluster that the remote host of the SSH connection you name can reach with its own restricted account: get (list or show one kind of thing, wide), describe (nodes, services, ingresses and volume claims only), logs of a pod (the last lines), top (processor and memory of pods or nodes) and rollout_status. Secrets and config maps are never available. The owner may limit this to certain namespaces: name the namespace for anything that lives in one.",
+            Schema.Element(Schema.Obj(["action"], ("action", Schema.Enum(["get", "describe", "logs", "top", "rollout_status"])),
+                ("kind", Schema.Enum(SshArgv.KubeKinds, "What to get, describe, top (pods or nodes) or roll out (deployments, statefulsets, daemonsets).")), ("namespace", Schema.Str(63, "The namespace, for anything that lives in one.")), ("name", Schema.Str(253, "One object's name. Leave out of get to list all of the kind.")),
+                ("container", Schema.Str(63, "For logs: a container of the pod. Leave out for the default.")), ("lines", Schema.Int(1, 500, "For logs: how many of the last lines. Default 100.")), ("allNamespaces", Schema.Bool("For get: all namespaces at once. Refused when the owner limited the connection to certain namespaces.")))), Risk.Read, true),
+        new("kubernetes_update", "Restart, scale or cordon in Kubernetes",
+            "In the cluster that the remote host of the SSH connection you name can reach: rollout_restart a deployment, statefulset or daemonset, scale a deployment or statefulset (0 to 50 replicas), or cordon or uncordon a node (not available when the owner limited the connection to certain namespaces). Check the result with kubernetes_read afterwards; if the answer is outcome_unknown, look before you repeat.",
+            Schema.Element(Schema.Obj(["action"], ("action", Schema.Enum(["rollout_restart", "scale", "cordon", "uncordon"])), ("kind", Schema.Enum(SshArgv.KubeWorkloads, "For rollout_restart and scale.")), ("namespace", Schema.Str(63)), ("name", Schema.Str(253, "The object, or the node for cordon and uncordon.")), ("replicas", Schema.Int(0, 50, "For scale.")))), Risk.Write, false),
+        new("kubernetes_write", "Roll back or change an image in Kubernetes",
+            "In the cluster that the remote host of the SSH connection you name can reach: rollout_undo a deployment, statefulset or daemonset (to the previous revision, or to a revision number), or set_image to change the image of one container of a deployment, statefulset or daemonset. It does not apply manifests or create anything.",
+            Schema.Element(Schema.Obj(["action", "kind", "namespace", "name"], ("action", Schema.Enum(["rollout_undo", "set_image"])), ("kind", Schema.Enum(SshArgv.KubeWorkloads)), ("namespace", Schema.Str(63)), ("name", Schema.Str(253)),
+                ("container", Schema.Str(63, "For set_image: the container to change.")), ("image", Schema.Str(255, "For set_image: the new image.")), ("toRevision", Schema.Int(1, 100000, "For rollout_undo: a revision number. Leave out for the previous one.")))), Risk.Destructive, false),
+        new("kubernetes_delete", "Delete a pod or job in Kubernetes",
+            "Delete one pod (delete_pod) or one job (delete_job) by name in the cluster that the remote host of the SSH connection you name can reach. Never forced, never by selector, never all at once.",
+            Schema.Element(Schema.Obj(["action", "namespace", "name"], ("action", Schema.Enum(["delete_pod", "delete_job"])), ("namespace", Schema.Str(63)), ("name", Schema.Str(253)))), Risk.Destructive, false),
     ];
 
     /// <summary>The settings class an operation belongs to, as <c>ssh_permissions</c> names it.</summary>
@@ -57,6 +72,7 @@ public sealed partial class SshConnector
         "system_resources" => c.Resources,
         "systemd_read" => c.Systemd?.Read, "systemd_update" => c.Systemd?.Update, "systemd_write" => c.Systemd?.Write,
         "docker_read" => c.Docker?.Read, "docker_update" => c.Docker?.Update, "docker_write" => c.Docker?.Write, "docker_delete" => c.Docker?.Delete,
+        "kubernetes_read" => c.Kubernetes?.Read, "kubernetes_update" => c.Kubernetes?.Update, "kubernetes_write" => c.Kubernetes?.Write, "kubernetes_delete" => c.Kubernetes?.Delete,
         _ => null,
     };
 
@@ -80,7 +96,9 @@ public sealed partial class SshConnector
     public object? Limits(JsonElement config)
     {
         var c = Read(config);
-        return c.Docker is { OnlyContainers: true } && !c.AllowEverything ? new { dockerContainers = c.Docker.Containers ?? [] } : null;
+        var docker = c.Docker is { OnlyContainers: true } && !c.AllowEverything ? c.Docker.Containers ?? [] : null;
+        var spaces = c.Kubernetes is { OnlyNamespaces: true } && !c.AllowEverything ? c.Kubernetes.Namespaces ?? [] : null;
+        return docker is null && spaces is null ? null : new { dockerContainers = docker, kubernetesNamespaces = spaces };
     }
 
     // ---------------------------------------------------------------- judgement
@@ -96,6 +114,7 @@ public sealed partial class SshConnector
 
     private sealed record NoArgs;
     private sealed record SystemdArgs(string Action, string? Unit = null, int? Lines = null);
+    private sealed record KubeArgs(string Action, string? Kind = null, string? Name = null, string? Namespace = null, string? Container = null, string? Image = null, int? Replicas = null, int? Lines = null, int? ToRevision = null, bool? AllNamespaces = null);
     private sealed record DockerArgs(string Action, string? Container = null, string? Image = null, string? NewName = null, string? RestartPolicy = null, int? Lines = null);
 
     private static void Need(bool condition, string field) { if (!condition) throw ToolException.Invalid(field); }
@@ -111,6 +130,8 @@ public sealed partial class SshConnector
                 return PlanSystemd(operation, StrictJson.Read<SystemdArgs>(args), c, connection);
             case "docker_read" or "docker_update" or "docker_write" or "docker_delete":
                 return PlanDocker(operation, StrictJson.Read<DockerArgs>(args), c, connection);
+            case "kubernetes_read" or "kubernetes_update" or "kubernetes_write" or "kubernetes_delete":
+                return PlanKubernetes(operation, StrictJson.Read<KubeArgs>(args), c, connection);
             default:
                 throw ToolException.Invalid("operation");
         }
@@ -229,6 +250,129 @@ public sealed partial class SshConnector
         }
     }
 
+    private static TypedCall PlanKubernetes(string operation, KubeArgs a, Config c, string connection)
+    {
+        var kubectl = SshAccessRules.Program_(c.Programs, "kubectl");
+        var mode = ModeFor(operation, c);
+        var timeout = Seconds(c);
+        var only = c.Kubernetes is { OnlyNamespaces: true } k ? k.Namespaces ?? [] : null;
+        // With a list of namespaces, a request must name one of them. Anything that spans namespaces or belongs to none (nodes, all namespaces) is refused.
+        string? Scope(string? ns, bool wide) => only is null ? null
+            : wide ? "this request is not limited to one namespace, and the owner limited this connection to certain namespaces"
+            : ns is not null && only.Contains(ns, StringComparer.Ordinal) ? null : "this namespace is not in the list the owner allowed on this connection";
+        string Ns() { Need(SshAccessRules.IsNamespace(a.Namespace), "namespace"); return a.Namespace!; }
+        string Name() { Need(SshArgv.IsKubeName(a.Name), "name"); return a.Name!; }
+        string Kind(IEnumerable<string> allowed) { Need(a.Kind is not null && allowed.Contains(a.Kind, StringComparer.Ordinal), "kind"); return a.Kind!; }
+        bool Unused(params object?[] values) => values.All(v => v is null);
+        string Where(string? ns) => ns is null ? "" : $" in namespace {ns}";
+        var cluster = SshArgv.KubeClusterKinds;
+
+        switch (operation)
+        {
+            case "kubernetes_read":
+                switch (a.Action)
+                {
+                    case "get":
+                    {
+                        Need(Unused(a.Container, a.Image, a.Replicas, a.Lines, a.ToRevision), "arguments");
+                        var kind = Kind(SshArgv.KubeKinds);
+                        var wide = a.AllNamespaces == true;
+                        var clusterKind = cluster.Contains(kind, StringComparer.Ordinal);
+                        if (clusterKind || wide) { Need(a.Namespace is null, "namespace"); Need(!clusterKind || !wide, "allNamespaces"); Need(!wide || a.Name is null, "name"); }
+                        var ns = clusterKind || wide ? null : Ns();
+                        var name = a.Name is null ? null : Name();
+                        return new TypedCall("kubernetes", mode, $"get {kind}{(name is null ? "" : " " + name)}{(wide ? " in all namespaces" : Where(ns))} on {connection}", timeout, SshArgv.KubeGet(kubectl, kind, ns, wide, name), Scope: Scope(ns, clusterKind || wide), Project: o => ProjectText("get", o, 48_000));
+                    }
+                    case "describe":
+                    {
+                        Need(Unused(a.Container, a.Image, a.Replicas, a.Lines, a.ToRevision, a.AllNamespaces), "arguments");
+                        var kind = Kind(SshArgv.KubeDescribeKinds);
+                        var clusterKind = cluster.Contains(kind, StringComparer.Ordinal);
+                        if (clusterKind) Need(a.Namespace is null, "namespace");
+                        var ns = clusterKind ? null : Ns();
+                        var name = Name();
+                        return new TypedCall("kubernetes", mode, $"describe {kind} {name}{Where(ns)} on {connection}", timeout, SshArgv.KubeDescribe(kubectl, kind, ns, name), Scope: Scope(ns, clusterKind), Project: o => ProjectText("describe", o, 48_000));
+                    }
+                    case "logs":
+                    {
+                        Need(Unused(a.Kind, a.Image, a.Replicas, a.ToRevision, a.AllNamespaces), "arguments");
+                        Need(a.Lines is null or (>= 1 and <= 500), "lines");
+                        Need(a.Container is null || SshArgv.IsKubeLabel(a.Container), "container");
+                        var ns = Ns(); var pod = Name();
+                        return new TypedCall("kubernetes", mode, $"read the last {a.Lines ?? 100} log lines of pod {pod} in namespace {ns} on {connection}", timeout, SshArgv.KubeLogs(kubectl, ns, pod, a.Container, a.Lines ?? 100), Scope: Scope(ns, false), Project: o => ProjectText("logs", o, 48_000));
+                    }
+                    case "top":
+                    {
+                        Need(Unused(a.Name, a.Container, a.Image, a.Replicas, a.Lines, a.ToRevision, a.AllNamespaces), "arguments");
+                        var kind = Kind(["pods", "nodes"]);
+                        var clusterKind = kind == "nodes";
+                        if (clusterKind) Need(a.Namespace is null, "namespace");
+                        var ns = clusterKind ? null : Ns();
+                        return new TypedCall("kubernetes", mode, $"show the resource use of {kind}{Where(ns)} on {connection}", timeout, SshArgv.KubeTop(kubectl, kind, ns), Scope: Scope(ns, clusterKind), Project: o => ProjectText("top", o, 48_000));
+                    }
+                    case "rollout_status":
+                    {
+                        Need(Unused(a.Container, a.Image, a.Replicas, a.Lines, a.ToRevision, a.AllNamespaces), "arguments");
+                        var kind = Kind(SshArgv.KubeWorkloads); var ns = Ns(); var name = Name();
+                        return new TypedCall("kubernetes", mode, $"check the rollout of {kind} {name} in namespace {ns} on {connection}", timeout, SshArgv.KubeRolloutStatus(kubectl, kind, ns, name), Scope: Scope(ns, false), Project: o => ProjectText("rollout_status", o, 8_000));
+                    }
+                    default: throw ToolException.Invalid("action");
+                }
+            case "kubernetes_update":
+                Need(Unused(a.Container, a.Image, a.Lines, a.ToRevision, a.AllNamespaces), "arguments");
+                switch (a.Action)
+                {
+                    case "rollout_restart":
+                    {
+                        Need(a.Replicas is null, "replicas");
+                        var kind = Kind(SshArgv.KubeWorkloads); var ns = Ns(); var name = Name();
+                        return new TypedCall("kubernetes", mode, $"restart {kind} {name} in namespace {ns} on {connection}", timeout, SshArgv.KubeRolloutRestart(kubectl, kind, ns, name), Scope: Scope(ns, false), Mutation: true, Project: o => ProjectChange("rollout_restart", o));
+                    }
+                    case "scale":
+                    {
+                        var kind = Kind(["deployments", "statefulsets"]); var ns = Ns(); var name = Name();
+                        Need(a.Replicas is >= 0 and <= 50, "replicas");
+                        return new TypedCall("kubernetes", mode, $"scale {kind} {name} in namespace {ns} to {a.Replicas} on {connection}", timeout, SshArgv.KubeScale(kubectl, kind, ns, name, a.Replicas!.Value), Scope: Scope(ns, false), Mutation: true, Project: o => ProjectChange("scale", o));
+                    }
+                    case "cordon" or "uncordon":
+                    {
+                        Need(Unused(a.Kind, a.Namespace, a.Replicas), "arguments");
+                        var node = Name();
+                        return new TypedCall("kubernetes", mode, $"{a.Action} node {node} on {connection}", timeout, SshArgv.KubeCordon(kubectl, a.Action == "cordon", node), Scope: Scope(null, true), Mutation: true, Project: o => ProjectChange(a.Action, o));
+                    }
+                    default: throw ToolException.Invalid("action");
+                }
+            case "kubernetes_write":
+                Need(Unused(a.Lines, a.Replicas, a.AllNamespaces), "arguments");
+                switch (a.Action)
+                {
+                    case "rollout_undo":
+                    {
+                        Need(Unused(a.Container, a.Image), "arguments");
+                        Need(a.ToRevision is null or >= 1, "toRevision");
+                        var kind = Kind(SshArgv.KubeWorkloads); var ns = Ns(); var name = Name();
+                        return new TypedCall("kubernetes", mode, $"roll back {kind} {name} in namespace {ns}{(a.ToRevision is { } r ? " to revision " + r : "")} on {connection}", timeout, SshArgv.KubeRolloutUndo(kubectl, kind, ns, name, a.ToRevision), Scope: Scope(ns, false), Mutation: true, Project: o => ProjectChange("rollout_undo", o));
+                    }
+                    case "set_image":
+                    {
+                        Need(a.ToRevision is null, "toRevision");
+                        var kind = Kind(SshArgv.KubeWorkloads); var ns = Ns(); var name = Name();
+                        Need(SshArgv.IsKubeLabel(a.Container), "container"); Need(SshArgv.IsImageRef(a.Image), "image");
+                        return new TypedCall("kubernetes", mode, $"set the image of container {a.Container} of {kind} {name} in namespace {ns} to {a.Image} on {connection}", timeout, SshArgv.KubeSetImage(kubectl, kind, ns, name, a.Container!, a.Image!), Scope: Scope(ns, false), Mutation: true, Project: o => ProjectChange("set_image", o));
+                    }
+                    default: throw ToolException.Invalid("action");
+                }
+            case "kubernetes_delete":
+            {
+                Need(Unused(a.Kind, a.Container, a.Image, a.Replicas, a.Lines, a.ToRevision, a.AllNamespaces), "arguments");
+                Need(a.Action is "delete_pod" or "delete_job", "action");
+                var kind = a.Action == "delete_pod" ? "pods" : "jobs"; var ns = Ns(); var name = Name();
+                return new TypedCall("kubernetes", mode, $"delete {(kind == "pods" ? "pod" : "job")} {name} in namespace {ns} on {connection}", timeout, SshArgv.KubeDelete(kubectl, kind, ns, name), Scope: Scope(ns, false), Mutation: true, Project: o => ProjectChange(a.Action, o));
+            }
+            default: throw ToolException.Invalid("operation");
+        }
+    }
+
     private RuleCheck CheckTyped(string operation, JsonElement args, ConnectorContext ctx)
     {
         var c = Read(ctx.Config);
@@ -270,7 +414,7 @@ public sealed partial class SshConnector
             var result = await RunHelperAsync(c, endpoint, ctx, call.Request, call.Timeout, ct).ConfigureAwait(false);
             return ProjectResources(result);
         }
-        var output = await RunArgvAsync(c, endpoint, ctx, call.Argv!.Full, call.Timeout, call.Mutation, ct).ConfigureAwait(false);
+        var output = await RunArgvAsync(c, endpoint, ctx, call.Argv!, call.Timeout, call.Mutation, ct).ConfigureAwait(false);
         return call.Project!(output);
     }
 
@@ -278,21 +422,37 @@ public sealed partial class SshConnector
     /// Runs one fixed argument list through the helper. After the request has been sent a failure of a change is "outcome unknown", never a retry: the
     /// command may have run. A failure before anything was sent (host key, credential, helper missing) is reported as what it is.
     /// </summary>
-    private async Task<CommandOutput> RunArgvAsync(Config c, SshEndpoint endpoint, ConnectorContext ctx, IReadOnlyList<string> argv, TimeSpan timeout, bool mutation, CancellationToken ct)
+    private async Task<CommandOutput> RunArgvAsync(Config c, SshEndpoint endpoint, ConnectorContext ctx, ArgvPlan plan, TimeSpan timeout, bool mutation, CancellationToken ct)
     {
+        var argv = plan.Full;
         var seconds = (int)Math.Max(1, Math.Min(600, timeout.TotalSeconds - 1));
-        var word = HelperWord(argv, seconds, c.MaxOutputBytes);
+        // kubectl needs the account's own kubeconfig, which only a version 2 request can ask the helper for; everything else is an ordinary version 1 request.
+        var word = plan.Kube
+            ? Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(new { v = 2, op = "exec", argv, timeoutSeconds = seconds, maxBytes = c.MaxOutputBytes, profile = "kube" }))
+            : HelperWord(argv, seconds, c.MaxOutputBytes);
         if (word.Length > MaxRequestWord) throw ToolException.Invalid("arguments");
         var text = HelperCommand(c.Helper, word);
         SshCommandResult r;
         try { r = await runner.RunAsync(endpoint, ctx.Secret ?? throw new ToolException(ErrorCodes.CredentialUnavailable), text, timeout + TimeSpan.FromSeconds(5), c.MaxOutputBytes + 4096, ct).ConfigureAwait(false); }
         catch (ToolException e) when (mutation && e.Code is ErrorCodes.Timeout or ErrorCodes.TargetUnavailable) { throw new ToolException(ErrorCodes.OutcomeUnknown); }
         HelperAnswer h;
-        try { h = ParseHelper(r); }
+        try { h = plan.Kube ? ExecAnswer(ParseHelperTwo(r)) : ParseHelper(r); }
         catch (ToolException e) when (mutation && e.Code == ErrorCodes.ResponseRejected) { throw new ToolException(ErrorCodes.OutcomeUnknown); }
         if (h.TimedOut) throw new ToolException(mutation ? ErrorCodes.OutcomeUnknown : ErrorCodes.Timeout);
         var status = h.Status ?? (h.Signal is int s ? 128 + s : -1);
         return new CommandOutput(status, h.Stdout ?? "", h.Stderr ?? "", h.Truncated);
+    }
+
+    private sealed record ExecTwo(int? Status = null, int? Signal = null, string? Stdout = null, string? Stderr = null, bool Truncated = false, bool TimedOut = false);
+
+    /// <summary>The result of a version 2 exec request, read as strictly as a version 1 answer.</summary>
+    private static HelperAnswer ExecAnswer(JsonElement result)
+    {
+        ExecTwo? e;
+        try { e = result.Deserialize<ExecTwo>(HelperOptions); }
+        catch (Exception ex) when (ex is JsonException or ArgumentException or NotSupportedException) { throw new ToolException(ErrorCodes.ResponseRejected); }
+        if (e is null || (e.Status is null) == (e.Signal is null)) throw new ToolException(ErrorCodes.ResponseRejected);
+        return new HelperAnswer(1, HelperAssets.Version, e.Status, e.Signal, e.Stdout, e.Stderr, e.Truncated, e.TimedOut);
     }
 
     private sealed record HelperTwo(int V, string Helper, bool? Ok = null, JsonElement? Result = null, string? Error = null);

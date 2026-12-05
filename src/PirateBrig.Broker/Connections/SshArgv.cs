@@ -7,9 +7,9 @@ namespace PirateBrig.Broker.Connections;
 /// chose. The agent never supplies a program, an option or a template. Words that name something start with a letter or digit, so none can be read as an
 /// option, and each is placed after "--" where the program supports it.
 /// </summary>
-internal sealed record ArgvPlan(IReadOnlyList<string> Display, bool Privileged, string Sudo)
+internal sealed record ArgvPlan(IReadOnlyList<string> Display, bool Privileged, string Sudo, bool Kube = false)
 {
-    /// <summary>The words that are sent to the helper: the program alone, or the program behind "sudo -n --".</summary>
+    /// <summary>The words that are sent to the helper: the program alone, or the program behind "sudo -n --". For kubectl the helper adds the account's own kubeconfig to the environment (profile "kube").</summary>
     public IReadOnlyList<string> Full => Privileged ? [Sudo, "-n", "--", .. Display] : Display;
 }
 
@@ -95,4 +95,49 @@ internal static class SshArgv
     /// <summary>A container is removed only when it is not running and only itself: no force, no volumes. An image the same way.</summary>
     public static ArgvPlan DockerRemoveContainer(string sudo, string docker, string container) => Docker(sudo, docker, "rm", "--", container);
     public static ArgvPlan DockerRemoveImage(string sudo, string docker, string image) => Docker(sudo, docker, "rmi", "--", image);
+
+    // ---------------------------------------------------------------- Kubernetes
+
+    private static readonly Regex KubeName = new(@"\A[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?\z", RegexOptions.CultureInvariant);
+    private static readonly Regex KubeLabel = new(@"\A[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\z", RegexOptions.CultureInvariant);
+
+    /// <summary>What <c>get</c> may list. Secrets and config maps are not here: their contents are what an agent should not read through a log-style tool.</summary>
+    internal static readonly string[] KubeKinds =
+        ["pods", "deployments", "statefulsets", "daemonsets", "replicasets", "jobs", "cronjobs", "services", "ingresses", "persistentvolumeclaims", "events", "nodes", "namespaces"];
+    /// <summary>Kinds that belong to no namespace.</summary>
+    internal static readonly string[] KubeClusterKinds = ["nodes", "namespaces"];
+    /// <summary><c>describe</c> prints environment variables for workloads, so it is limited to kinds that have none.</summary>
+    internal static readonly string[] KubeDescribeKinds = ["nodes", "services", "ingresses", "persistentvolumeclaims"];
+    internal static readonly string[] KubeWorkloads = ["deployments", "statefulsets", "daemonsets"];
+
+    public static bool IsKubeName(string? name) => name is not null && KubeName.IsMatch(name);
+    public static bool IsKubeLabel(string? name) => name is not null && KubeLabel.IsMatch(name);
+
+    private static string Singular(string kind) => kind switch
+    {
+        "pods" => "pod", "deployments" => "deployment", "statefulsets" => "statefulset", "daemonsets" => "daemonset", "jobs" => "job", "cronjobs" => "cronjob",
+        _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+    };
+
+    private const string RequestTimeout = "--request-timeout=20s";
+
+    private static ArgvPlan Kube(string kubectl, params string[] words) => new([kubectl, RequestTimeout, .. words], false, "", Kube: true);
+
+    public static ArgvPlan KubeGet(string kubectl, string kind, string? ns, bool all, string? name) =>
+        Kube(kubectl, ["get", kind, .. all ? new[] { "--all-namespaces" } : ns is null ? [] : ["-n", ns], "-o", "wide", .. name is null ? [] : new[] { name }]);
+    public static ArgvPlan KubeDescribe(string kubectl, string kind, string? ns, string name) => Kube(kubectl, ["describe", kind, .. ns is null ? [] : new[] { "-n", ns }, name]);
+    public static ArgvPlan KubeLogs(string kubectl, string ns, string pod, string? container, int lines) =>
+        Kube(kubectl, ["logs", "-n", ns, pod, .. container is null ? [] : new[] { "-c", container }, "--tail=" + lines.ToString(System.Globalization.CultureInfo.InvariantCulture), "--timestamps"]);
+    public static ArgvPlan KubeTop(string kubectl, string kind, string? ns) => Kube(kubectl, ["top", kind, .. ns is null ? [] : new[] { "-n", ns }]);
+    public static ArgvPlan KubeRolloutStatus(string kubectl, string kind, string ns, string name) => Kube(kubectl, "rollout", "status", "-n", ns, Singular(kind) + "/" + name, "--timeout=20s");
+    public static ArgvPlan KubeRolloutRestart(string kubectl, string kind, string ns, string name) => Kube(kubectl, "rollout", "restart", "-n", ns, Singular(kind) + "/" + name);
+    public static ArgvPlan KubeScale(string kubectl, string kind, string ns, string name, int replicas) =>
+        Kube(kubectl, "scale", "-n", ns, Singular(kind) + "/" + name, "--replicas=" + replicas.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    public static ArgvPlan KubeCordon(string kubectl, bool cordon, string node) => Kube(kubectl, cordon ? "cordon" : "uncordon", node);
+    public static ArgvPlan KubeRolloutUndo(string kubectl, string kind, string ns, string name, int? revision) =>
+        Kube(kubectl, ["rollout", "undo", "-n", ns, Singular(kind) + "/" + name, .. revision is null ? [] : new[] { "--to-revision=" + revision.Value.ToString(System.Globalization.CultureInfo.InvariantCulture) }]);
+    public static ArgvPlan KubeSetImage(string kubectl, string kind, string ns, string name, string container, string image) =>
+        Kube(kubectl, "set", "image", "-n", ns, Singular(kind) + "/" + name, container + "=" + image);
+    /// <summary>A pod or job is deleted by name, once, without force and without waiting: no selector, no "--all", no grace period of zero.</summary>
+    public static ArgvPlan KubeDelete(string kubectl, string kind, string ns, string name) => Kube(kubectl, "delete", Singular(kind), "-n", ns, name, "--wait=false");
 }

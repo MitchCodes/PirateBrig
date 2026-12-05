@@ -362,6 +362,40 @@ public sealed class SshStrictModeFixtureTests(SshFixture fixture)
     }
 
     [Fact]
+    public async Task A_version_two_exec_runs_one_program_and_only_the_kube_profile_adds_the_accounts_kubeconfig()
+    {
+        var f = Need();
+        var plain = await Direct(f, Word(new { v = 2, op = "exec", argv = new[] { "/usr/bin/env" }, timeoutSeconds = 5, maxBytes = 8192 }));
+        Assert.Equal(0, plain.Code);
+        var plainEnv = plain.Json.GetProperty("result").GetProperty("stdout").GetString()!;
+        Assert.DoesNotContain("KUBECONFIG", plainEnv);
+        Assert.Contains("HOME=/\n", plainEnv);
+
+        var kube = await Direct(f, Word(new { v = 2, op = "exec", argv = new[] { "/usr/bin/env" }, timeoutSeconds = 5, maxBytes = 8192, profile = "kube" }));
+        var env = kube.Json.GetProperty("result").GetProperty("stdout").GetString()!.Split('\n', StringSplitOptions.RemoveEmptyEntries).ToDictionary(l => l[..l.IndexOf('=')], l => l[(l.IndexOf('=') + 1)..]);
+        Assert.NotEqual("/", env["HOME"]);
+        Assert.Equal(env["HOME"].TrimEnd('/') + "/.kube/config", env["KUBECONFIG"]);
+        // Nothing else of the caller's environment comes along.
+        Assert.Equal(["HOME", "KUBECONFIG", "LANG", "LC_ALL", "PATH", "SHELL"], env.Keys.Order().ToArray());
+
+        object[] bad =
+        [
+            new { v = 2, op = "exec", argv = new[] { "/usr/bin/env" }, timeoutSeconds = 5, maxBytes = 8192, profile = "root" },
+            new { v = 2, op = "exec", argv = new[] { "/usr/bin/env" }, timeoutSeconds = 5, maxBytes = 8192, profile = "kube", env = "X=1" },
+            new { v = 2, op = "exec", argv = new[] { "env" }, timeoutSeconds = 5, maxBytes = 8192 },
+            new { v = 2, op = "exec", argv = new[] { "/usr/bin/env" }, timeoutSeconds = 0, maxBytes = 8192 },
+            new { v = 2, op = "exec", argv = new[] { "/usr/bin/env" }, maxBytes = 8192 },
+            new { v = 1, op = "exec", argv = new[] { "/usr/bin/env" }, timeoutSeconds = 5, maxBytes = 8192 },
+        ];
+        foreach (var request in bad)
+        {
+            var (code, json) = await Direct(f, Word(request));
+            Assert.Equal(2, code);
+            Assert.Equal("bad_request", json.GetProperty("error").GetString());
+        }
+    }
+
+    [Fact]
     public async Task The_helper_refuses_requests_it_will_not_run()
     {
         var f = Need();
