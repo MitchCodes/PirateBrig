@@ -12,7 +12,8 @@ src/PirateBrig.Portal/wwwroot/
 TestResults/
 tests/
 docs/
-target/
+target/*
+!target/piratebrig-exec
 scripts/
 config/
 *.md

@@ -113,7 +113,7 @@ public sealed class SshNetCommandRunner(BrokerOptions options) : ISshCommandRunn
 /// Run commands on a host over SSH, under per-connection allow and deny rules. Commands are argv arrays rendered
 /// into one exactly-quoted string (see <see cref="SshCommandRules"/>). Shell features need an explicit raw-shell grant.
 /// </summary>
-public sealed class SshConnector(ISshCommandRunner runner) : IConnector, IRememberable, IPatternRememberable, IDescribable, IOperationFilter
+public sealed partial class SshConnector(ISshCommandRunner runner) : IConnector, IRememberable, IPatternRememberable, IDescribable, IOperationFilter
 {
     public string Type => "ssh";
     public string Title => "SSH";
@@ -125,6 +125,7 @@ public sealed class SshConnector(ISshCommandRunner runner) : IConnector, IRememb
         new("exec", "Run a command", "Run one command on the remote host of the SSH connection you name, over SSH. It never runs on the machine you are running on: for anything on your own machine, localhost or this computer, use your own shell tool instead. Use it only when the task is about that remote host. If you are unsure a command is allowed, call ssh_rules first. Send the command as argv: an array of words, the program first. Pipes, redirection and substitution are not available unless the connection grants raw shell, in which case send 'shell' with the text instead.",
             Schema.Element(Schema.Obj([], ("argv", Schema.Arr(Schema.Str(SshCommandRules.MaxWordLength, min: 0), SshCommandRules.MaxWords, 1, description: "The program and its arguments, one word per element.")),
                 ("shell", Schema.Str(SshCommandRules.MaxRenderedLength, "Raw shell text. Only when raw shell is granted.")), ("timeoutSeconds", Schema.Int(1, 600)))), Risk.Unbounded, false),
+        .. TypedOperations,
     ];
 
     public sealed record Config(string Address, string Username, string Fingerprint, int Port = 22, string Authentication = "key", string Mode = "standard",
@@ -139,8 +140,6 @@ public sealed class SshConnector(ISshCommandRunner runner) : IConnector, IRememb
     /// not off (or "allow everything" is on), so an agent with a permission for everything does not see tools that can only be refused.
     /// </summary>
     public bool Offered(string operation, JsonElement config) => operation == "exec" || TypedOffered(operation, Read(config));
-
-    private static bool TypedOffered(string operation, Config c) => false;
 
     private sealed record ExecArgs(IReadOnlyList<string>? Argv = null, string? Shell = null, int? TimeoutSeconds = null);
 
@@ -228,7 +227,7 @@ public sealed class SshConnector(ISshCommandRunner runner) : IConnector, IRememb
     /// <summary>The exact text that would run, and the judgement of the rules about it. Never runs anything.</summary>
     public RuleCheck Check(string operation, JsonElement args, ConnectorContext ctx)
     {
-        if (operation != "exec") throw ToolException.Invalid("operation");
+        if (operation != "exec") return CheckTyped(operation, args, ctx);
         var a = StrictJson.Read<ExecArgs>(args);
         if ((a.Argv is null) == (a.Shell is null)) throw ToolException.Invalid("argv");
         if (a.TimeoutSeconds is < 1 or > 600) throw ToolException.Invalid("timeoutSeconds");
@@ -256,6 +255,7 @@ public sealed class SshConnector(ISshCommandRunner runner) : IConnector, IRememb
 
     public async Task<object> ExecuteAsync(string operation, JsonElement args, ConnectorContext ctx, CancellationToken ct)
     {
+        if (operation != "exec") return await ExecuteTypedAsync(operation, args, ctx, ct).ConfigureAwait(false);
         var a = StrictJson.Read<ExecArgs>(args);
         var c = Read(ctx.Config);
         // Rendered again here, from the same arguments, so what runs is what was checked.
@@ -346,16 +346,25 @@ public sealed class SshConnector(ISshCommandRunner runner) : IConnector, IRememb
             var r = await runner.RunAsync(endpoint, ctx.Secret ?? throw new ToolException(ErrorCodes.CredentialUnavailable), text, TimeSpan.FromSeconds(15), 16384, ct).ConfigureAwait(false);
             var h = ParseHelper(r);
             var exact = h.Status == 0 && h.Stdout == probe;
+            // Is this the helper the broker was built with? The pin is a comparison of what the host reports against the reviewed text.
+            var pin = await HelperPinAsync(c, endpoint, ctx, ct).ConfigureAwait(false);
+            var typed = AnyTypedConfigured(c);
+            var typedReady = pin.Reviewed == "matches";
+            var ok = exact && (!typed || typedReady);
             return new
             {
-                ok = exact, reachable = true, hostKey = "verified", authenticated = true, quoting = exact ? "exact" : "failed", helper = h.Helper,
-                reason = exact ? null : "the helper ran but /usr/bin/printf did not return a test word unchanged (is printf at that path?)",
+                ok, reachable = true, hostKey = "verified", authenticated = true, quoting = exact ? "exact" : "failed", helper = h.Helper,
+                helperReviewed = pin.Reviewed, helperDigest = pin.Digest, expectedHelperDigest = HelperAssets.Sha256, expectedHelperVersion = HelperAssets.Version,
+                typedOperations = typed ? (typedReady ? "ready" : "not_ready") : null,
+                reason = !exact ? "the helper ran but /usr/bin/printf did not return a test word unchanged (is printf at that path?)"
+                    : typed && !typedReady ? PinReason(pin.Reviewed) : null,
             };
         }
         catch (ToolException e) when (e.Code is ErrorCodes.TrustFailure or ErrorCodes.CredentialUnavailable or ErrorCodes.TargetUnavailable or ErrorCodes.Timeout or ErrorCodes.PreconditionFailed or ErrorCodes.ResponseRejected)
         {
             return new { ok = false, reachable = e.Code != ErrorCodes.TargetUnavailable, hostKey = e.Code == ErrorCodes.TrustFailure ? "failed" : "unknown", authenticated = e.Code == ErrorCodes.CredentialUnavailable ? (bool?)false : null, quoting = "unknown", helper = (string?)null,
-                reason = e.Code == ErrorCodes.PreconditionFailed ? "the helper was not found or could not run at " + c.Helper + ". Install it as described in docs/TARGET_HELPER.md." : e.Code };
+                helperReviewed = "unknown", helperDigest = (string?)null, expectedHelperDigest = HelperAssets.Sha256, expectedHelperVersion = HelperAssets.Version, typedOperations = AnyTypedConfigured(c) ? "not_ready" : null,
+                reason = e.Code == ErrorCodes.PreconditionFailed ? "the helper was not found or could not run at " + c.Helper + ". Install the helper on the host (the connection's Host setup tab has the text and the steps)." : e.Code };
         }
     }
 

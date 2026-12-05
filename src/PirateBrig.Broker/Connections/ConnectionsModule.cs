@@ -75,6 +75,7 @@ public sealed class ConnectionsModule
     public const string ToolWait = "approval_wait";
     public const string ToolStatus = "approval_status";
     public const string ToolSshRules = "ssh_rules";
+    public const string ToolSshPermissions = "ssh_permissions";
     public static readonly TimeSpan MaxExecution = TimeSpan.FromSeconds(120);
 
     public static ConnectionsModule Attach(BrokerRuntime rt, Action<ConnectorRegistry>? register = null)
@@ -151,6 +152,9 @@ public sealed class ConnectionsModule
         if (SshConnectionsFor(principal.Id).Count > 0)
             tools.Add(Fixed(ToolSshRules, "Show the SSH command rules", "Call this before ssh_exec, or when ssh_exec was refused or asked for approval, to see which commands run at once and which are always refused on each SSH connection you may use, and how to send a command so it matches. Read-only; it runs nothing, and it is not a way to run a command.",
                 Schema.Obj([], ("connection", Schema.Id("Id of one SSH connection. Leave out to see them all."))), SshRulesAsync, readOnly: true));
+        if (SshConnectionsFor(principal.Id, covers: SshTypedOperationCovered).Any(f => SshTypedRows(principal.Id, f.Connection).Count > 0))
+            tools.Add(Fixed(ToolSshPermissions, "Show what you may look at and change on a host", "Call this first on a Linux host, before choosing a tool, to see on each SSH connection you may use which typed tools you have (system resources, and the systemd, Docker, Kubernetes and file tools as the owner switches them on), how each is set (runs at once, needs a person's approval, or is not offered), and which limits apply. Prefer these typed tools to ssh_exec where one fits. Read-only; it runs nothing, and it is not a way to do anything.",
+                Schema.Obj([], ("connection", Schema.Id("Id of one SSH connection. Leave out to see them all."))), SshPermissionsAsync, readOnly: true));
         foreach (var connector in Registry.All.OrderBy(c => c.Type, StringComparer.Ordinal))
         {
             var mine = active.Where(g => connections.TryGetValue(g.ConnectionId, out var c) && c.Type == connector.Type).ToList();
@@ -444,17 +448,76 @@ public sealed class ConnectionsModule
     /// The SSH connections this agent may run commands on: an active allow or ask grant covers exec, and no deny grant does.
     /// Seeing a connection's rules follows the right to use it; there is no separate permission to hold or to forget.
     /// </summary>
-    private List<(ConnectionRecord Connection, List<Grant> Grants)> SshConnectionsFor(string principalId, string? only = null)
+    private List<(ConnectionRecord Connection, List<Grant> Grants)> SshConnectionsFor(string principalId, string? only = null, Func<Grant, bool>? covers = null)
     {
+        covers ??= g => g.Covers("exec");
         var all = Grants.Active(principalId);
         var found = new List<(ConnectionRecord, List<Grant>)>();
         foreach (var connection in Connections.List().Where(c => c.Type == "ssh" && (only is null || c.Id == only)))
         {
-            var covering = all.Where(g => g.ConnectionId == connection.Id && g.Covers("exec")).ToList();
+            var covering = all.Where(g => g.ConnectionId == connection.Id && covers(g)).ToList();
             if (covering.Count == 0 || covering.Any(g => g.Mode == "deny")) continue;
             found.Add((connection, covering));
         }
         return found;
+    }
+
+    /// <summary>A grant that reaches at least one typed operation of the SSH connection (exec alone does not).</summary>
+    private bool SshTypedOperationCovered(Grant g) =>
+        Registry.Find("ssh")?.Operations.Any(o => o.Name != "exec" && g.Covers(o.Name)) == true;
+
+    private sealed record TypedRow(string Operation, string Class, string Setting, bool Allow, bool ReadOnly);
+
+    /// <summary>
+    /// The typed operations the owner has switched on for a connection and this agent may use. An operation the agent holds no permission for, or has
+    /// been denied, is not named, so the list never tells an agent about something it cannot reach.
+    /// </summary>
+    private List<TypedRow> SshTypedRows(string principalId, ConnectionRecord connection)
+    {
+        var rows = new List<TypedRow>();
+        if (Registry.Find("ssh") is not SshConnector ssh) return rows;
+        JsonElement config;
+        try { config = Connections.LoadConfig(connection.Id); }
+        catch (Exception e) when (e is CryptographicException or ToolException) { return rows; }
+        var mine = Grants.Active(principalId, connection.Id);
+        foreach (var (operation, cls, setting) in ssh.Settings(config))
+        {
+            var covering = mine.Where(g => g.Covers(operation)).ToList();
+            if (covering.Count == 0 || covering.Any(g => g.Mode == "deny")) continue;
+            rows.Add(new TypedRow(operation, cls, setting, covering.Any(g => g.Mode == "allow"), ssh.Operations.First(o => o.Name == operation).ReadOnly));
+        }
+        return rows;
+    }
+
+    private Task<object> SshPermissionsAsync(ToolCall call, CancellationToken ct)
+    {
+        var args = StrictJson.Read<SshRulesArgs>(call.Args);
+        var only = args.Connection is null ? null : Check.Id(args.Connection, "connection");
+        var found = SshConnectionsFor(call.Principal.Id, only, SshTypedOperationCovered)
+            .Select(f => (f.Connection, Rows: SshTypedRows(call.Principal.Id, f.Connection))).Where(f => f.Rows.Count > 0).ToList();
+        // A connection that does not exist and one this agent may not use look the same.
+        if (only is not null && found.Count == 0) { call.Denied = true; throw new ToolException(ErrorCodes.NotFound); }
+        call.Action = "ssh.permissions";
+        if (only is not null) call.ResourceId = only;
+
+        var list = found.Select(f => new
+        {
+            id = f.Connection.Id, name = f.Connection.Name, enabled = f.Connection.Enabled,
+            allowEverything = f.Rows.Any(r => r.Setting == "everything"),
+            operations = f.Rows.Select(r => new
+            {
+                operation = r.Operation, tool = ConnectorRegistry.ToolName("ssh", r.Operation), @class = r.Class, setting = r.Setting,
+                yourPermission = r.Allow ? "allow" : "ask",
+                // The same arithmetic the broker applies: a review setting always asks; otherwise your own permission decides.
+                effective = r.Setting == AccessMode.Review ? "needs_approval" : r.Allow ? "runs_at_once" : "needs_approval",
+                readOnly = r.ReadOnly,
+            }),
+        }).ToList();
+        return Task.FromResult<object>(new
+        {
+            connections = list,
+            howToRead = "setting is how the owner set that kind of access: allow (runs at once if your own permission allows it), review (a person approves every single request, whatever your own permission is) or everything (the owner switched on Allow everything for this connection, which lifts the per-class limits). effective is what happens when you call the tool. Commands you send through ssh_exec are judged separately: see ssh_rules.",
+        });
     }
 
     private Task<object> SshRulesAsync(ToolCall call, CancellationToken ct)

@@ -136,6 +136,8 @@ public class SshStrictModeRuleTests
         runner.Reply = cmd =>
         {
             using var req = JsonDocument.Parse(Convert.FromBase64String(cmd.Split(' ')[1].Trim((char)39)));
+            // This host's helper is the first version: it does not know the question about its own identity.
+            if (req.RootElement.GetProperty("v").GetInt32() == 2) return new SshCommandResult(2, """{"v":1,"helper":"1.0.0","error":"bad_request"}""", "", false);
             var argv = req.RootElement.GetProperty("argv").EnumerateArray().Select(x => x.GetString()).ToArray();
             Assert.Equal("/usr/bin/printf", argv[0]);
             return new SshCommandResult(0, Answer(stdout: argv[2] ?? ""), "", false);
@@ -147,7 +149,7 @@ public class SshStrictModeRuleTests
         runner.Reply = _ => new SshCommandResult(127, "", "not found", false);
         var missing = (await b.AdminCallAsync("admin.connections.test", new { id = "box" })).Result!.Value;
         Assert.False(missing.GetProperty("ok").GetBoolean());
-        Assert.Contains("TARGET_HELPER", missing.GetProperty("reason").GetString());
+        Assert.Contains("Install the helper", missing.GetProperty("reason").GetString());
     }
 
     [Fact]
@@ -207,7 +209,10 @@ public sealed class SshStrictModeFixtureTests(SshFixture fixture)
         await using var b = await ArrangeAsync(f, forcedCommandKey ? f.ExecKey : f.ShellKey);
         var test = (await b.AdminCallAsync("admin.connections.test", new { id = "box" })).Result!.Value;
         Assert.True(test.GetProperty("ok").GetBoolean(), test.GetRawText());
-        Assert.Equal("1.0.0", test.GetProperty("helper").GetString());
+        Assert.Equal(HelperAssets.Version, test.GetProperty("helper").GetString());
+        // The helper on the host is byte for byte the one this broker carries.
+        Assert.Equal("matches", test.GetProperty("helperReviewed").GetString());
+        Assert.Equal(HelperAssets.Sha256, test.GetProperty("helperDigest").GetString());
 
         string[] words =
         [
@@ -278,7 +283,7 @@ public sealed class SshStrictModeFixtureTests(SshFixture fixture)
         Assert.Equal(ErrorCodes.PreconditionFailed, r.Error!.Code);
         var test = (await b.AdminCallAsync("admin.connections.test", new { id = "box" })).Result!.Value;
         Assert.False(test.GetProperty("ok").GetBoolean());
-        Assert.Contains("TARGET_HELPER", test.GetProperty("reason").GetString());
+        Assert.Contains("Install the helper", test.GetProperty("reason").GetString());
     }
 
     [Fact]
@@ -321,6 +326,39 @@ public sealed class SshStrictModeFixtureTests(SshFixture fixture)
         var (code, output) = await SshFixture.WslAsync(args.ToArray());
         using var doc = JsonDocument.Parse(output.Trim());
         return (code, doc.RootElement.Clone());
+    }
+
+    [Fact]
+    public async Task Version_two_requests_are_a_closed_list_and_hello_reports_the_digest_the_broker_expects()
+    {
+        var f = Need();
+        var (code, hello) = await Direct(f, Word(new { v = 2, op = "hello" }));
+        Assert.Equal(0, code);
+        Assert.Equal(2, hello.GetProperty("v").GetInt32());
+        Assert.Equal(HelperAssets.Version, hello.GetProperty("helper").GetString());
+        Assert.Equal(HelperAssets.Sha256, hello.GetProperty("result").GetProperty("sha256").GetString());
+
+        var (rc, resources) = await Direct(f, Word(new { v = 2, op = "sys.resources" }));
+        Assert.Equal(0, rc);
+        var r = resources.GetProperty("result");
+        Assert.True(r.GetProperty("memoryTotalBytes").GetInt64() > 0);
+        Assert.True(r.GetProperty("cpuCount").GetInt32() > 0);
+        Assert.Equal(3, r.GetProperty("loadAverage").GetArrayLength());
+        Assert.True(r.GetProperty("uptimeSeconds").GetInt64() >= 0);
+        Assert.NotEmpty(r.GetProperty("disks").EnumerateArray());
+        Assert.DoesNotContain(r.GetProperty("network").EnumerateArray(), n => n.GetProperty("interface").GetString() == "lo");
+
+        object[] bad =
+        [
+            new { v = 2, op = "fs.read" }, new { v = 2, op = "exec" }, new { v = 2, op = "" }, new { v = 2 }, new { v = 2, op = "hello", extra = 1 },
+            new { v = 2, op = "sys.resources", argv = new[] { "/bin/id" } }, new { v = 2, op = 7 }, new { v = 3, op = "hello" },
+        ];
+        foreach (var request in bad)
+        {
+            var (badCode, json) = await Direct(f, Word(request));
+            Assert.Equal(2, badCode);
+            Assert.Equal("bad_request", json.GetProperty("error").GetString());
+        }
     }
 
     [Fact]

@@ -21,9 +21,15 @@
 #   * Standard output and standard error are each cut at maxBytes // 12 bytes, so that the JSON answer, even with every byte escaped, fits in maxBytes.
 #
 # The answer is one JSON object on stdout, ASCII only:
-#   {"v": 1, "helper": "1.0.0", "status": 0, "signal": null, "stdout": "...", "stderr": "...", "truncated": false, "timedOut": false}
+#   {"v": 1, "helper": "2.0.0", "status": 0, "signal": null, "stdout": "...", "stderr": "...", "truncated": false, "timedOut": false}
 # or, for a request this helper will not run:
-#   {"v": 1, "helper": "1.0.0", "error": "bad_request"}      (exit code 2)
+#   {"v": 1, "helper": "2.0.0", "error": "bad_request"}      (exit code 2)
+#
+# Version 2 requests ({"v": 2, "op": "..."}) are answered {"v": 2, "helper": "2.0.0", "ok": true, "result": {...}} or
+# {"v": 2, "helper": "2.0.0", "error": "<code>"}. They are a closed list, each with its own closed set of fields:
+#   hello          who this is: version, the sha256 of this very file, and the operations it knows. Changes nothing.
+#   sys.resources  a read-only snapshot of processor, memory, swap, disks, network counters, load and uptime from /proc and statvfs.
+# A version 1 request is answered exactly as before. A helper older than 2.0.0 answers a version 2 request with bad_request.
 #
 # This helper does not decide what may run: the broker does, from its allow and deny rules, before it sends anything. What it adds
 # is that what the broker approved is exactly what executes, with no shell to reinterpret it. It does not make a program that runs
@@ -39,7 +45,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "1.0.0"
+VERSION = "2.0.0"
 MAX_REQUEST = 200_000
 MAX_ARGS = 64
 MAX_WORD = 4096
@@ -47,11 +53,16 @@ MAX_TIMEOUT = 600
 MIN_OUTPUT = 4096
 MAX_OUTPUT = 4 * 1024 * 1024
 FORCED = re.compile(r"^'(/[A-Za-z0-9_./-]{1,200})' '([A-Za-z0-9+/=]{1,%d})'$" % MAX_REQUEST)
+REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "vfat", "exfat", "ntfs", "ntfs3"}
+OPERATIONS = ("hello", "sys.resources")
 ENVIRONMENT = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "HOME": "/", "SHELL": "/usr/sbin/nologin"}
 
 
+SCHEMA = 1
+
+
 def answer(obj, code=0):
-    obj = dict(obj, v=1, helper=VERSION)
+    obj = dict(obj, v=SCHEMA, helper=VERSION)
     sys.stdout.write(json.dumps(obj, ensure_ascii=True, separators=(",", ":")))
     sys.stdout.flush()
     sys.exit(code)
@@ -78,12 +89,18 @@ def request_word():
     return word
 
 
-def parse(word):
+def decode(word):
     try:
         data = json.loads(base64.b64decode(word, validate=True).decode("utf-8", "strict"))
     except Exception:
         refuse()
-    if not isinstance(data, dict) or set(data) - {"v", "argv", "timeoutSeconds", "maxBytes"} or data.get("v") != 1:
+    if not isinstance(data, dict):
+        refuse()
+    return data
+
+
+def parse(data):
+    if set(data) - {"v", "argv", "timeoutSeconds", "maxBytes"} or data.get("v") != 1:
         refuse()
     argv = data.get("argv")
     timeout = data.get("timeoutSeconds")
@@ -102,8 +119,110 @@ def parse(word):
     return argv, timeout, max_bytes
 
 
+def clean(text, limit=256):
+    """Strip control characters and bound length. Content from the host stays untrusted; the broker bounds and labels it again."""
+    if not isinstance(text, str):
+        return ""
+    return "".join(ch if ch >= " " and ch != "\x7f" else " " for ch in text)[:limit]
+
+
+def cpu_times():
+    with open("/proc/stat", "r", encoding="ascii") as f:
+        parts = f.readline().split()
+    values = [int(x) for x in parts[1:9]]
+    return sum(values), values[3] + values[4]
+
+
+def own_digest():
+    import hashlib
+    with open(os.path.abspath(sys.argv[0]), "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def op_hello(_):
+    return {"sha256": own_digest(), "operations": list(OPERATIONS)}
+
+
+def op_resources(_):
+    t1, i1 = cpu_times()
+    time.sleep(0.5)
+    t2, i2 = cpu_times()
+    cpu = round(100.0 * (1.0 - (i2 - i1) / float(t2 - t1)), 2) if t2 > t1 else None
+
+    mem = {}
+    with open("/proc/meminfo", "r", encoding="ascii") as f:
+        for line in f:
+            key, _, rest = line.partition(":")
+            if key in ("MemTotal", "MemAvailable", "SwapTotal", "SwapFree"):
+                mem[key] = int(rest.split()[0]) * 1024
+    total = mem.get("MemTotal")
+    available = mem.get("MemAvailable")
+    swap_total = mem.get("SwapTotal")
+    swap_free = mem.get("SwapFree")
+
+    disks, seen = [], set()
+    with open("/proc/mounts", "r", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            fields = line.split()
+            if len(fields) < 3 or fields[2] not in REAL_FS:
+                continue
+            mount = fields[1].replace("\\040", " ")
+            if mount in seen or len(disks) >= 32:
+                continue
+            seen.add(mount)
+            try:
+                st = os.statvfs(mount)
+            except OSError:
+                continue
+            size = st.f_blocks * st.f_frsize
+            if size > 0:
+                disks.append({"mount": clean(mount), "usedBytes": size - st.f_bfree * st.f_frsize, "totalBytes": size})
+
+    network = []
+    with open("/proc/net/dev", "r", encoding="ascii", errors="replace") as f:
+        for line in f.readlines()[2:]:
+            name, _, rest = line.partition(":")
+            name = name.strip()
+            cols = rest.split()
+            if name == "lo" or len(cols) < 9 or len(network) >= 16:
+                continue
+            network.append({"interface": clean(name, 32), "rxBytes": int(cols[0]), "txBytes": int(cols[8])})
+
+    with open("/proc/uptime", "r", encoding="ascii") as f:
+        uptime = int(float(f.read().split()[0]))
+    load = [round(x, 2) for x in os.getloadavg()]
+    return {
+        "cpuPercent": cpu, "cpuCount": os.cpu_count(), "loadAverage": load,
+        "memoryTotalBytes": total, "memoryAvailableBytes": available,
+        "memoryUsedBytes": total - available if total is not None and available is not None else None,
+        "swapTotalBytes": swap_total, "swapUsedBytes": swap_total - swap_free if swap_total is not None and swap_free is not None else None,
+        "disks": disks, "network": network, "uptimeSeconds": uptime, "kernel": clean(os.uname().release, 64), "sampledAt": int(time.time()),
+    }
+
+
+HANDLERS = {"hello": op_hello, "sys.resources": op_resources}
+
+
+def version_two(data):
+    """A closed table of operations. A field this helper does not know, or an operation it does not have, is refused."""
+    if set(data) - {"v", "op"} or data.get("op") not in HANDLERS:
+        refuse()
+    try:
+        result = HANDLERS[data["op"]](data)
+    except (OSError, ValueError, IndexError):
+        sys.stdout.write(json.dumps({"v": 2, "helper": VERSION, "error": "unsupported"}, separators=(",", ":")))
+        sys.stdout.flush()
+        sys.exit(3)
+    sys.stdout.write(json.dumps({"v": 2, "helper": VERSION, "ok": True, "result": result}, ensure_ascii=True, separators=(",", ":")))
+    sys.stdout.flush()
+    sys.exit(0)
+
+
 def main():
-    argv, timeout, max_bytes = parse(request_word())
+    data = decode(request_word())
+    if data.get("v") == 2:
+        version_two(data)
+    argv, timeout, max_bytes = parse(data)
     program = argv[0]
     if not os.path.isfile(program) or not os.access(program, os.X_OK):
         answer({"status": 127, "signal": None, "stdout": "", "stderr": "", "truncated": False, "timedOut": False})

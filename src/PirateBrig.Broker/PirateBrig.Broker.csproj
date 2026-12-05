@@ -23,6 +23,10 @@
     <PackageReference Include="YamlDotNet" />
   </ItemGroup>
   <ItemGroup>
+    <!-- The reviewed target helper travels inside the broker, so the broker knows exactly what it expects to find on a host (ADR 045). -->
+    <EmbeddedResource Include="../../target/piratebrig-exec" LogicalName="piratebrig-exec" />
+  </ItemGroup>
+  <ItemGroup>
     <InternalsVisibleTo Include="PirateBrig.UnitTests" />
     <InternalsVisibleTo Include="PirateBrig.IntegrationTests" />
     <InternalsVisibleTo Include="PirateBrig.SecurityTests" />

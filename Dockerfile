@@ -29,6 +29,7 @@ FROM ${DOTNET_SDK_IMAGE} AS build
 WORKDIR /src
 COPY global.json Directory.Build.props Directory.Packages.props VERSION ./
 COPY src/ src/
+COPY target/piratebrig-exec target/piratebrig-exec
 COPY --from=ui /src/src/PirateBrig.Portal/wwwroot src/PirateBrig.Portal/wwwroot
 # The release workflow passes the full X.Y.Z; a local build leaves it empty and gets MAJOR.MINOR.0 from the VERSION file.
 # Not named VERSION: an ARG is an environment variable inside RUN, and MSBuild reads the environment, so VERSION=sha-... became
