@@ -52,6 +52,7 @@ internal static class SshAccessRules
     public const int MaxNamespaces = 50;
     public const int MaxEntries = 50;
     public const int MaxDeny = 50;
+    public const int MaxDenyCharacters = 8192;
 
     public const string DefaultSystemctl = "/usr/bin/systemctl";
     public const string DefaultJournalctl = "/usr/bin/journalctl";
@@ -150,6 +151,8 @@ internal static class SshAccessRules
             if (FsPath.Problem(d, allowRoot: false) is { } problem) errors.Add($"files.deny: {problem}");
             else if (!deny.Contains(d, StringComparer.Ordinal)) deny.Add(d);
         }
+        // The list travels with every file request, which has to fit in one command line.
+        if (deny.Sum(d => d.Length) > MaxDenyCharacters) errors.Add($"files.deny: at most {MaxDenyCharacters} characters in all");
 
         if (general is null && entries.Count == 0 && deny.Count == 0) return null;
         return new FilesAccess(general, entries.Count == 0 ? null : entries, deny.Count == 0 ? null : deny);

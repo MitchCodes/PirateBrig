@@ -350,7 +350,7 @@ public sealed class SshStrictModeFixtureTests(SshFixture fixture)
 
         object[] bad =
         [
-            new { v = 2, op = "fs.read" }, new { v = 2, op = "exec" }, new { v = 2, op = "" }, new { v = 2 }, new { v = 2, op = "hello", extra = 1 },
+            new { v = 2, op = "fs.chown" }, new { v = 2, op = "exec" }, new { v = 2, op = "" }, new { v = 2 }, new { v = 2, op = "hello", extra = 1 },
             new { v = 2, op = "sys.resources", argv = new[] { "/bin/id" } }, new { v = 2, op = 7 }, new { v = 3, op = "hello" },
         ];
         foreach (var request in bad)

@@ -76,6 +76,7 @@ public sealed class ConnectionsModule
     public const string ToolStatus = "approval_status";
     public const string ToolSshRules = "ssh_rules";
     public const string ToolSshPermissions = "ssh_permissions";
+    public const string ToolSshFiles = "ssh_files";
     public static readonly TimeSpan MaxExecution = TimeSpan.FromSeconds(120);
 
     public static ConnectionsModule Attach(BrokerRuntime rt, Action<ConnectorRegistry>? register = null)
@@ -155,6 +156,9 @@ public sealed class ConnectionsModule
         if (SshConnectionsFor(principal.Id, covers: SshTypedOperationCovered).Any(f => SshTypedRows(principal.Id, f.Connection).Count > 0))
             tools.Add(Fixed(ToolSshPermissions, "Show what you may look at and change on a host", "Call this first on a Linux host, before choosing a tool, to see on each SSH connection you may use which typed tools you have (system resources, and the systemd, Docker, Kubernetes and file tools as the owner switches them on), how each is set (runs at once, needs a person's approval, or is not offered), and which limits apply. Prefer these typed tools to ssh_exec where one fits. Read-only; it runs nothing, and it is not a way to do anything.",
                 Schema.Obj([], ("connection", Schema.Id("Id of one SSH connection. Leave out to see them all."))), SshPermissionsAsync, readOnly: true));
+        if (SshConnectionsFor(principal.Id, covers: SshTypedOperationCovered).Any(f => SshTypedRows(principal.Id, f.Connection).Any(r => r.Class == "files")))
+            tools.Add(Fixed(ToolSshFiles, "Show where you may use files on a host", "Call this before the file tools (ssh_fs_read, ssh_fs_create, ssh_fs_write, ssh_fs_modify, ssh_fs_delete) to see, on each SSH connection you may use, which file actions are allowed anywhere and which only below certain paths, which paths are never touched, how to spell a path (absolute, or ~/ for the home directory of the SSH account, no '..'), the size limits, and what you hold a permission for. Read-only; it runs nothing, and it is not a way to read or change a file.",
+                Schema.Obj([], ("connection", Schema.Id("Id of one SSH connection. Leave out to see them all."))), SshFilesAsync, readOnly: true));
         foreach (var connector in Registry.All.OrderBy(c => c.Type, StringComparer.Ordinal))
         {
             var mine = active.Where(g => connections.TryGetValue(g.ConnectionId, out var c) && c.Type == connector.Type).ToList();
@@ -513,12 +517,40 @@ public sealed class ConnectionsModule
                 // The same arithmetic the broker applies: a review setting always asks; otherwise your own permission decides.
                 effective = r.Setting == AccessMode.Review ? "needs_approval" : r.Allow ? "runs_at_once" : "needs_approval",
                 readOnly = r.ReadOnly,
+                // For files the setting depends on the path (general, or below certain paths only): ssh_files has the detail.
+                dependsOnPath = r.Class == "files" ? true : (bool?)null,
             }),
         }).ToList();
         return Task.FromResult<object>(new
         {
             connections = list,
             howToRead = "setting is how the owner set that kind of access: allow (runs at once if your own permission allows it), review (a person approves every single request, whatever your own permission is) or everything (the owner switched on Allow everything for this connection, which lifts the per-class limits). effective is what happens when you call the tool. Commands you send through ssh_exec are judged separately: see ssh_rules.",
+        });
+    }
+
+    private Task<object> SshFilesAsync(ToolCall call, CancellationToken ct)
+    {
+        var args = StrictJson.Read<SshRulesArgs>(call.Args);
+        var only = args.Connection is null ? null : Check.Id(args.Connection, "connection");
+        var found = SshConnectionsFor(call.Principal.Id, only, SshTypedOperationCovered)
+            .Select(f => (f.Connection, Rows: SshTypedRows(call.Principal.Id, f.Connection).Where(r => r.Class == "files").ToList())).Where(f => f.Rows.Count > 0).ToList();
+        // A connection that does not exist and one this agent may not use look the same.
+        if (only is not null && found.Count == 0) { call.Denied = true; throw new ToolException(ErrorCodes.NotFound); }
+        call.Action = "ssh.files";
+        if (only is not null) call.ResourceId = only;
+
+        var ssh = (SshConnector)Registry.Find("ssh")!;
+        var list = found.Select(f => new
+        {
+            id = f.Connection.Id, name = f.Connection.Name, enabled = f.Connection.Enabled,
+            // Only the actions you hold a permission for are named, so the answer never describes something you cannot reach.
+            yourPermission = f.Rows.ToDictionary(r => r.Operation[3..], r => r.Allow ? "allow" : "ask"),
+            settings = ssh.FilesView(Connections.LoadConfig(f.Connection.Id), f.Rows.Select(r => r.Operation[3..]).ToHashSet(StringComparer.Ordinal)),
+        }).ToList();
+        return Task.FromResult<object>(new
+        {
+            connections = list,
+            howToRead = "Each action (read, create, write, modify, delete) is off, allow or review for a path: 'general' applies to any path the SSH account can reach, an entry applies to its path and everything below it, and the more permissive of the two wins for a path inside an entry. allow runs at once if your own permission allows it; review always needs a person's approval. Paths in neverTouch and the protected lists are refused whatever the settings say. A path is absolute, or ~ or ~/relative for the home directory of the SSH account; it has no '.', '..' or empty parts, and links are never followed.",
         });
     }
 

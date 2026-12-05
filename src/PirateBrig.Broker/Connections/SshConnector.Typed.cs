@@ -54,6 +54,27 @@ public sealed partial class SshConnector
         new("kubernetes_delete", "Delete a pod or job in Kubernetes",
             "Delete one pod (delete_pod) or one job (delete_job) by name in the cluster that the remote host of the SSH connection you name can reach. Never forced, never by selector, never all at once.",
             Schema.Element(Schema.Obj(["action", "namespace", "name"], ("action", Schema.Enum(["delete_pod", "delete_job"])), ("namespace", Schema.Str(63)), ("name", Schema.Str(253)))), Risk.Destructive, false),
+        new("fs_read", "Look at files on a Linux host",
+            "Look at files and directories on the remote host of the SSH connection you name (never on your own machine; use your own tools for that). action list shows the entries of a directory, stat shows the type, size, mode and modified time of one path, read returns the text of a file, up to 48 KiB at a time (continue with offset). A path is absolute, or starts with ~/ for the home directory of the SSH account; it has no '.' or '..' parts and no link is followed. Credentials, keys, shell history and the system's own settings are never available. Call ssh_files first to see where you may go.",
+            Schema.Element(Schema.Obj(["action", "path"], ("action", Schema.Enum(["list", "stat", "read"])), ("path", Schema.Str(FsPath.MaxLength, "An absolute path, or ~ or ~/relative for the home directory of the SSH account.")),
+                ("offset", Schema.Int(0, 1_000_000_000, "For read: the byte to start at. Default 0.")), ("length", Schema.Int(1, FsPolicy.MaxContentBytes, "For read: how many bytes at most. Default and maximum 49152.")))), Risk.Read, true),
+        new("fs_create", "Create a file or directory on a Linux host",
+            "Create one new file (with its content) or one new directory on the remote host of the SSH connection you name. It fails if the path already exists, and the parent directory must exist. Content is at most 48 KiB. Use fs_write to replace an existing file. Check the result with fs_read afterwards; if the answer is outcome_unknown, look before you repeat.",
+            Schema.Element(Schema.Obj(["action", "path"], ("action", Schema.Enum(["create_file", "create_directory"])), ("path", Schema.Str(FsPath.MaxLength, "An absolute path, or ~/relative.")),
+                ("content", Schema.Str(65_536, "For create_file: the content. Leave out for an empty file.")), ("encoding", Schema.Enum(["utf8", "base64"], "How content is written. Default utf8.")),
+                ("mode", Schema.Enum(["0600", "0640", "0644", "0700", "0750", "0755"], "The permissions of the new item. Default 0600 for a file and 0755 for a directory.")))), Risk.Write, false),
+        new("fs_write", "Replace the content of a file on a Linux host",
+            "Replace the whole content of one existing regular file on the remote host of the SSH connection you name. It is written to a new file next to it and renamed into place, so a reader sees the old file or the new one, and the file keeps its permissions. Content is at most 48 KiB. To change part of a file use fs_modify. Check the result with fs_read afterwards; if the answer is outcome_unknown, look before you repeat.",
+            Schema.Element(Schema.Obj(["path", "content"], ("path", Schema.Str(FsPath.MaxLength, "An absolute path, or ~/relative.")), ("content", Schema.Str(65_536, "The new content of the whole file.", min: 0)), ("encoding", Schema.Enum(["utf8", "base64"], "How content is written. Default utf8.")))), Risk.Destructive, false),
+        new("fs_modify", "Change part of a file, rename it or set its permissions",
+            "Change one existing file or directory on the remote host of the SSH connection you name: append content to a file, replace_text (every exact occurrence of 'old' becomes 'new'; it must occur exactly expectedCount times or nothing is changed), rename (to a path that does not exist yet, inside the same permitted area) or chmod (an octal mode such as 0640, never with special bits or write for everyone). Check the result with fs_read afterwards; if the answer is outcome_unknown, look before you repeat.",
+            Schema.Element(Schema.Obj(["action", "path"], ("action", Schema.Enum(["append", "replace_text", "rename", "chmod"])), ("path", Schema.Str(FsPath.MaxLength, "An absolute path, or ~/relative.")),
+                ("content", Schema.Str(65_536, "For append: the text to add.")), ("encoding", Schema.Enum(["utf8", "base64"], "For append: how content is written. Default utf8.")),
+                ("old", Schema.Str(FsPolicy.MaxReplaceOld, "For replace_text: the exact text to find.")), ("new", Schema.Str(FsPolicy.MaxReplaceNew, "For replace_text: the text to put in its place.", min: 0)), ("expectedCount", Schema.Int(1, 100, "For replace_text: how many times 'old' must occur.")),
+                ("to", Schema.Str(FsPath.MaxLength, "For rename: the new path.")), ("mode", Schema.Str(4, "For chmod: an octal mode such as 0640 or 750.", min: 3)))), Risk.Destructive, false),
+        new("fs_delete", "Delete a file or an empty directory on a Linux host",
+            "Delete one regular file or one empty directory on the remote host of the SSH connection you name. Never a directory with things in it, never a link's target, never recursive.",
+            Schema.Element(Schema.Obj(["path"], ("path", Schema.Str(FsPath.MaxLength, "An absolute path, or ~/relative.")))), Risk.Destructive, false),
     ];
 
     /// <summary>The settings class an operation belongs to, as <c>ssh_permissions</c> names it.</summary>
@@ -73,6 +94,8 @@ public sealed partial class SshConnector
         "systemd_read" => c.Systemd?.Read, "systemd_update" => c.Systemd?.Update, "systemd_write" => c.Systemd?.Write,
         "docker_read" => c.Docker?.Read, "docker_update" => c.Docker?.Update, "docker_write" => c.Docker?.Write, "docker_delete" => c.Docker?.Delete,
         "kubernetes_read" => c.Kubernetes?.Read, "kubernetes_update" => c.Kubernetes?.Update, "kubernetes_write" => c.Kubernetes?.Write, "kubernetes_delete" => c.Kubernetes?.Delete,
+        // For files this is the most permissive setting of any path; the one that applies to a request depends on its path (see FsPolicy.Resolve).
+        _ when operation.StartsWith("fs_", StringComparison.Ordinal) => FsPolicy.Best(c.Files, operation[3..]),
         _ => null,
     };
 
@@ -110,7 +133,7 @@ public sealed partial class SshConnector
     /// and what will be sent. <c>Floor</c> is a refusal no setting lifts; <c>Scope</c> is one that "allow everything" lifts.
     /// </summary>
     private sealed record TypedCall(string Class, string? Mode, string Summary, TimeSpan Timeout, ArgvPlan? Argv = null, object? Request = null,
-        string? Floor = null, string? Scope = null, bool Mutation = false, Func<CommandOutput, object>? Project = null);
+        string? Floor = null, string? Scope = null, bool Mutation = false, Func<CommandOutput, object>? Project = null, Func<JsonElement, object>? ProjectHelper = null);
 
     private sealed record NoArgs;
     private sealed record SystemdArgs(string Action, string? Unit = null, int? Lines = null);
@@ -125,13 +148,15 @@ public sealed partial class SshConnector
         {
             case "system_resources":
                 StrictJson.Read<NoArgs>(args);
-                return new TypedCall("resources", c.Resources, $"look at system resources on {connection}", TimeSpan.FromSeconds(20), Request: new { v = 2, op = "sys.resources" });
+                return new TypedCall("resources", c.Resources, $"look at system resources on {connection}", TimeSpan.FromSeconds(20), Request: new { v = 2, op = "sys.resources" }, ProjectHelper: ProjectResources);
             case "systemd_read" or "systemd_update" or "systemd_write":
                 return PlanSystemd(operation, StrictJson.Read<SystemdArgs>(args), c, connection);
             case "docker_read" or "docker_update" or "docker_write" or "docker_delete":
                 return PlanDocker(operation, StrictJson.Read<DockerArgs>(args), c, connection);
             case "kubernetes_read" or "kubernetes_update" or "kubernetes_write" or "kubernetes_delete":
                 return PlanKubernetes(operation, StrictJson.Read<KubeArgs>(args), c, connection);
+            case "fs_read" or "fs_create" or "fs_write" or "fs_modify" or "fs_delete":
+                return PlanFiles(operation, StrictJson.Read<FileArgs>(args), c, connection);
             default:
                 throw ToolException.Invalid("operation");
         }
@@ -411,8 +436,8 @@ public sealed partial class SshConnector
         var endpoint = new SshEndpoint(IPAddress.Parse(c.Address), c.Port, c.Username, c.Fingerprint, c.Authentication);
         if (call.Request is not null)
         {
-            var result = await RunHelperAsync(c, endpoint, ctx, call.Request, call.Timeout, ct).ConfigureAwait(false);
-            return ProjectResources(result);
+            var result = await RunHelperAsync(c, endpoint, ctx, call.Request, call.Timeout, ct, call.Mutation, files: call.Class == "files").ConfigureAwait(false);
+            return call.ProjectHelper!(result);
         }
         var output = await RunArgvAsync(c, endpoint, ctx, call.Argv!, call.Timeout, call.Mutation, ct).ConfigureAwait(false);
         return call.Project!(output);
@@ -464,16 +489,20 @@ public sealed partial class SshConnector
     };
 
     /// <summary>Sends one version 2 request to the helper and returns its result object. Anything else it says is refused without being repeated.</summary>
-    private async Task<JsonElement> RunHelperAsync(Config c, SshEndpoint endpoint, ConnectorContext ctx, object request, TimeSpan timeout, CancellationToken ct)
+    private async Task<JsonElement> RunHelperAsync(Config c, SshEndpoint endpoint, ConnectorContext ctx, object request, TimeSpan timeout, CancellationToken ct, bool mutation = false, bool files = false)
     {
         var word = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(request));
-        if (word.Length > MaxRequestWord) throw ToolException.Invalid("arguments");
+        if (word.Length > (files ? FsPolicy.MaxWord : MaxRequestWord)) throw ToolException.Invalid("arguments");
         var text = HelperCommand(c.Helper, word);
-        var r = await runner.RunAsync(endpoint, ctx.Secret ?? throw new ToolException(ErrorCodes.CredentialUnavailable), text, timeout + TimeSpan.FromSeconds(5), 262144, ct).ConfigureAwait(false);
-        return ParseHelperTwo(r);
+        SshCommandResult r;
+        // Once a change has been sent, a failure to hear the answer does not say whether it was made. It is reported as unknown and never repeated.
+        try { r = await runner.RunAsync(endpoint, ctx.Secret ?? throw new ToolException(ErrorCodes.CredentialUnavailable), text, timeout + TimeSpan.FromSeconds(5), 262144, ct).ConfigureAwait(false); }
+        catch (ToolException e) when (mutation && e.Code is ErrorCodes.Timeout or ErrorCodes.TargetUnavailable) { throw new ToolException(ErrorCodes.OutcomeUnknown); }
+        try { return ParseHelperTwo(r, files, mutation); }
+        catch (ToolException e) when (mutation && e.Code == ErrorCodes.ResponseRejected) { throw new ToolException(ErrorCodes.OutcomeUnknown); }
     }
 
-    private static JsonElement ParseHelperTwo(SshCommandResult r)
+    private static JsonElement ParseHelperTwo(SshCommandResult r, bool files = false, bool mutation = false)
     {
         if (r.Truncated) throw new ToolException(ErrorCodes.ResponseRejected);
         if (r.ExitStatus is 126 or 127 && string.IsNullOrWhiteSpace(r.Stdout)) throw new ToolException(ErrorCodes.PreconditionFailed, "helper");
@@ -484,7 +513,12 @@ public sealed partial class SshConnector
         // A helper from before version 2 refuses the request as a bad request. That is "update the helper", not a fault of the request.
         if (h.V == 1 && h.Error == "bad_request") throw new ToolException(ErrorCodes.PreconditionFailed, "helper");
         if (h.V != 2) throw new ToolException(ErrorCodes.ResponseRejected);
-        if (h.Error is not null) throw new ToolException(h.Error == "unsupported" ? ErrorCodes.CapabilityUnavailable : ErrorCodes.ResponseRejected);
+        if (h.Error is not null)
+        {
+            // A file operation's refusal is one of a closed list of codes; anything else is a helper this broker does not understand.
+            if (files) throw FsPolicy.Map(h.Error, mutation);
+            throw new ToolException(h.Error == "unsupported" ? ErrorCodes.CapabilityUnavailable : ErrorCodes.ResponseRejected);
+        }
         if (h.Ok != true || h.Result is not { ValueKind: JsonValueKind.Object } result) throw new ToolException(ErrorCodes.ResponseRejected);
         return result;
     }

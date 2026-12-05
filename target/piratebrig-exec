@@ -21,17 +21,24 @@
 #   * Standard output and standard error are each cut at maxBytes // 12 bytes, so that the JSON answer, even with every byte escaped, fits in maxBytes.
 #
 # The answer is one JSON object on stdout, ASCII only:
-#   {"v": 1, "helper": "2.0.0", "status": 0, "signal": null, "stdout": "...", "stderr": "...", "truncated": false, "timedOut": false}
+#   {"v": 1, "helper": "2.1.0", "status": 0, "signal": null, "stdout": "...", "stderr": "...", "truncated": false, "timedOut": false}
 # or, for a request this helper will not run:
-#   {"v": 1, "helper": "2.0.0", "error": "bad_request"}      (exit code 2)
+#   {"v": 1, "helper": "2.1.0", "error": "bad_request"}      (exit code 2)
 #
-# Version 2 requests ({"v": 2, "op": "..."}) are answered {"v": 2, "helper": "2.0.0", "ok": true, "result": {...}} or
-# {"v": 2, "helper": "2.0.0", "error": "<code>"}. They are a closed list, each with its own closed set of fields:
+# Version 2 requests ({"v": 2, "op": "..."}) are answered {"v": 2, "helper": "2.1.0", "ok": true, "result": {...}} or
+# {"v": 2, "helper": "2.1.0", "error": "<code>"}. They are a closed list, each with its own closed set of fields:
 #   hello          who this is: version, the sha256 of this very file, and the operations it knows. Changes nothing.
 #   exec           the same as a version 1 request, plus "profile": "default" or "kube". The kube profile gives the program the
 #                  account's own home and its kubeconfig (HOME and KUBECONFIG, both fixed here); it is for kubectl and nothing else.
 #   sys.resources  a read-only snapshot of processor, memory, swap, disks, network counters, load and uptime from /proc and statvfs.
-# A version 1 request is answered exactly as before. A helper older than 2.0.0 answers a version 2 request with bad_request.
+#   fs.list, fs.stat, fs.read, fs.create, fs.write, fs.modify, fs.delete
+#                  files and directories of the account. A request names a path ("/abs", "~" or "~/rel": "~" is the home in the account's own
+#                  passwd entry), whether it may go anywhere the account can ("general") or only below one named root ("entry"), and a list
+#                  of paths never to touch. The path is walked one component at a time without following links; what it really reaches is
+#                  checked against hard floors that nothing in a request can lift (credentials, keys, shell start-up files, sudoers, this
+#                  helper, /proc /sys /dev); and only the held descriptor is acted on. Errors are a closed set of codes.
+# A version 1 request is answered exactly as before. A helper older than 2.0.0 answers a version 2 request with bad_request, and one older
+# than 2.1.0 does not know the fs.* operations.
 #
 # This helper does not decide what may run: the broker does, from its allow and deny rules, before it sends anything. What it adds
 # is that what the broker approved is exactly what executes, with no shell to reinterpret it. It does not make a program that runs
@@ -43,11 +50,12 @@ import os
 import re
 import selectors
 import signal
+import stat
 import subprocess
 import sys
 import time
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 MAX_REQUEST = 200_000
 MAX_ARGS = 64
 MAX_WORD = 4096
@@ -56,7 +64,7 @@ MIN_OUTPUT = 4096
 MAX_OUTPUT = 4 * 1024 * 1024
 FORCED = re.compile(r"^'(/[A-Za-z0-9_./-]{1,200})' '([A-Za-z0-9+/=]{1,%d})'$" % MAX_REQUEST)
 REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "vfat", "exfat", "ntfs", "ntfs3"}
-OPERATIONS = ("hello", "exec", "sys.resources")
+OPERATIONS = ("hello", "exec", "sys.resources", "fs.list", "fs.stat", "fs.read", "fs.create", "fs.write", "fs.modify", "fs.delete")
 ENVIRONMENT = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "HOME": "/", "SHELL": "/usr/sbin/nologin"}
 
 
@@ -202,7 +210,618 @@ def op_resources(_):
     }
 
 
+# ---------------------------------------------------------------- files
+#
+# Every file request carries the path as the agent spelled it, how the broker decided it may be reached ("general": anywhere the account can go, or
+# "entry": only inside one named root) and the owner's never-touch list. This helper does not trust the spelling. It resolves "~" itself, from the
+# account's own passwd entry; walks the path one component at a time with O_NOFOLLOW, so a link can never carry it somewhere else; checks the place it
+# really reached against the hard floors below and the never-touch list; and then acts only on the descriptor it holds. The floors cannot be switched off
+# by anything in a request.
 
+FS_MAX_READ = 48 * 1024
+FS_MAX_WRITE = 48 * 1024
+FS_MAX_EDIT_FILE = 256 * 1024
+FS_MAX_LIST = 500
+FS_MAX_DENY = 50
+PATH_MAX_UNITS = 1024
+PATH_MAX_PARTS = 40
+PATH_MAX_PART = 255
+PATH_BAD = frozenset("\\$%*?[]{}`\"'<>|;&!#")
+FS_MODES = ("general", "entry")
+
+# Nothing at or under these can be changed, whatever the request or the owner's settings say. "~" is the account's home.
+WRITE_FLOOR = (
+    "/proc", "/sys", "/dev", "/boot", "/etc/sudoers", "/etc/sudoers.d", "/etc/ssh", "/etc/pam.d", "/etc/passwd", "/etc/shadow", "/etc/group", "/etc/gshadow",
+    "/etc/ld.so.preload", "/usr/local/sbin",
+    "~/.ssh", "~/.kube", "~/.docker", "~/.gnupg", "~/.aws", "~/.netrc", "~/.git-credentials", "~/.bashrc", "~/.bash_profile", "~/.bash_login", "~/.bash_logout",
+    "~/.profile", "~/.zshrc", "~/.zprofile", "~/.zshenv", "~/.zlogin", "~/.config/fish",
+)
+# Nothing at or under these can be read. A path that can be changed is not necessarily one that can be read, so the write floor is the union of both lists.
+READ_FLOOR = (
+    "/proc", "/sys", "/dev", "/etc/shadow", "/etc/gshadow", "/etc/sudoers", "/etc/sudoers.d",
+    "~/.ssh", "~/.kube", "~/.docker", "~/.gnupg", "~/.aws", "~/.netrc", "~/.git-credentials", "~/.pgpass", "~/.bash_history", "~/.zsh_history", "~/.python_history",
+    "~/.config/gcloud", "~/.local/share/keyrings",
+)
+SSH_HOST_KEY_DIR = "/etc/ssh"
+
+
+class FsError(Exception):
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def utf16_units(text):
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def path_problem(path, allow_root):
+    """True when the spelling is not acceptable. The same rules as the broker's, which a shared list of examples keeps in step."""
+    if not isinstance(path, str) or not path:
+        return True
+    try:
+        path.encode("utf-8")
+    except UnicodeEncodeError:
+        return True
+    if utf16_units(path) > PATH_MAX_UNITS:
+        return True
+    if path == "/":
+        return not allow_root
+    if path == "~":
+        return False
+    if path.startswith("~/"):
+        rest = path[2:]
+    elif path.startswith("/"):
+        rest = path[1:]
+    else:
+        return True
+    if rest.endswith("/"):
+        return True
+    parts = rest.split("/")
+    if len(parts) > PATH_MAX_PARTS:
+        return True
+    for part in parts:
+        if not part or part in (".", "..") or utf16_units(part) > PATH_MAX_PART:
+            return True
+        for ch in part:
+            if ord(ch) < 0x20 or ord(ch) == 0x7f or ch in PATH_BAD:
+                return True
+    return False
+
+
+def account_home():
+    import pwd
+    home = pwd.getpwuid(os.getuid()).pw_dir
+    if not isinstance(home, str) or not home.startswith("/") or "\x00" in home:
+        raise FsError("unsupported")
+    return os.path.realpath(home)
+
+
+def expand(path, home):
+    if path == "~":
+        return home
+    if path.startswith("~/"):
+        return home.rstrip("/") + "/" + path[2:]
+    return path
+
+
+def under(path, base):
+    return path == base or path.startswith(base.rstrip("/") + "/")
+
+
+def floor_hit(real, home, write):
+    lists = READ_FLOOR + WRITE_FLOOR if write else READ_FLOOR
+    bases = [expand(p, home) for p in lists]
+    if write:
+        bases.append(os.path.realpath(os.path.abspath(sys.argv[0])))
+    for base in bases:
+        # The floor is compared as written and as it really is on this host, so a link in front of a floor does not hide it.
+        if under(real, base) or under(real, os.path.realpath(base)):
+            return True
+    if under(real, SSH_HOST_KEY_DIR):
+        name = real.rsplit("/", 1)[-1]
+        if name.startswith("ssh_host_") and not name.endswith(".pub"):
+            return True
+    return False
+
+
+ERRNO_CODES = {
+    "ENOENT": "not_found", "EEXIST": "exists", "ENOTDIR": "not_dir", "EISDIR": "not_file", "ELOOP": "is_link", "EACCES": "permission", "EPERM": "permission",
+    "ENOTEMPTY": "not_empty", "EXDEV": "outside_scope", "ENAMETOOLONG": "bad_path", "EFBIG": "too_large", "EROFS": "permission", "ENXIO": "not_file",
+    "ENODEV": "not_file", "ENOSPC": "io_error", "EDQUOT": "io_error",
+}
+
+
+def fs_error(exc):
+    import errno
+    name = errno.errorcode.get(exc.errno, "")
+    return FsError(ERRNO_CODES.get(name, "io_error"))
+
+
+def open_directory(fd, name):
+    """Opens one directory component without following a link. A link there is reported as a link, not as whatever the system says about it."""
+    try:
+        return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+    except OSError as exc:
+        try:
+            if stat.S_ISLNK(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+                raise FsError("is_link")
+        except OSError:
+            pass
+        raise fs_error(exc)
+
+
+def walk(fd, parts):
+    """Descends through directories one component at a time. Takes ownership of fd and returns the descriptor of the last directory."""
+    try:
+        for part in parts:
+            nxt = open_directory(fd, part)
+            os.close(fd)
+            fd = nxt
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+class Target:
+    """The place a request reached: the descriptor of the directory holding it and its name, or the directory's own descriptor when name is None."""
+
+    def __init__(self, fd, name, real, root_dev, entry):
+        self.fd = fd
+        self.name = name
+        self.real = real
+        self.root_dev = root_dev
+        self.entry = entry
+
+    def close(self):
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+
+def fs_scope(data, write):
+    """Checks the shape of the scope fields of a request and returns (home, mode, root, deny)."""
+    path = data.get("path")
+    mode = data.get("mode")
+    if mode not in FS_MODES or path_problem(path, True):
+        raise FsError("bad_path")
+    home = account_home()
+    root = None
+    if mode == "entry":
+        root = data.get("root")
+        if path_problem(root, False) or not (path == root or path.startswith(root + "/")):
+            raise FsError("outside_scope")
+    elif "root" in data:
+        raise FsError("bad_path")
+    deny = data.get("deny", [])
+    if not isinstance(deny, list) or len(deny) > FS_MAX_DENY or any(path_problem(d, False) for d in deny):
+        raise FsError("bad_path")
+    return home, mode, root, deny
+
+
+def locate(data, write, follow_final=False, key="path"):
+    """Finds the target of a request and proves it is inside what the request allows. Returns a Target holding open descriptors."""
+    home, mode, root, deny = fs_scope(data, write)
+    spelled = data[key]
+    if key != "path":
+        # A second path (a rename's destination) has to be inside the same root as the first.
+        if path_problem(spelled, False) or (mode == "entry" and not (spelled == root or spelled.startswith(root + "/"))):
+            raise FsError("outside_scope" if mode == "entry" else "bad_path")
+    absolute = expand(spelled, home)
+    deny_real = []
+    for d in deny:
+        expanded = expand(d, home)
+        deny_real.extend({expanded, os.path.realpath(expanded)})
+    if mode == "entry":
+        root_abs = expand(root, home)
+        root_real = os.path.realpath(root_abs)
+        rel = absolute[len(root_abs):].strip("/")
+        rel_parts = [p for p in rel.split("/") if p]
+        real = root_real.rstrip("/") + ("/" + "/".join(rel_parts) if rel_parts else "")
+        # Judged before anything on the disk is looked at, so a protected place does not reveal whether it exists.
+        if floor_hit(real, home, write) or floor_hit(root_real, home, write):
+            raise FsError("protected")
+        if any(under(real, d) or under(absolute, d) for d in deny_real):
+            raise FsError("denied")
+        try:
+            root_stat = os.stat(root_real)
+        except OSError as exc:
+            raise fs_error(exc)
+        if stat.S_ISDIR(root_stat.st_mode):
+            top = os.open(root_real, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+            if not rel_parts:
+                return Target(top, None, real, root_stat.st_dev, True)
+            held = walk(top, rel_parts[:-1])
+            # A directory mounted somewhere inside the entry is another device: what is under it is not what the owner named.
+            if os.fstat(held).st_dev != root_stat.st_dev:
+                os.close(held)
+                raise FsError("outside_scope")
+            return Target(held, rel_parts[-1], real, root_stat.st_dev, True)
+        # An entry that names one file: the request has to name exactly that file.
+        if rel_parts:
+            raise FsError("outside_scope")
+        parent, _, name = root_real.rpartition("/")
+        return Target(walk(os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC), [p for p in (parent or "/").split("/") if p]), name, root_real, root_stat.st_dev, True)
+
+    # General mode: every link on the way is resolved once, here; the walk below then refuses any link it meets, so a swap after this point fails.
+    if follow_final:
+        real = os.path.realpath(absolute)
+    else:
+        head, _, tail = absolute.rstrip("/").rpartition("/")
+        real = (os.path.realpath(head or "/").rstrip("/") + "/" + tail) if tail else "/"
+    if floor_hit(real, home, write):
+        raise FsError("protected")
+    if any(under(real, d) or under(absolute, d) for d in deny_real):
+        raise FsError("denied")
+    parts = [p for p in real.split("/") if p]
+    root_fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    if not parts:
+        return Target(root_fd, None, "/", None, False)
+    return Target(walk(root_fd, parts[:-1]), parts[-1], real, None, False)
+
+
+def check_inside(target, st):
+    """In an entry, a file that is not on the entry's own device (a mount) or has other names (a hard link) may lead outside it."""
+    if target.entry:
+        if target.root_dev is not None and st.st_dev != target.root_dev:
+            raise FsError("outside_scope")
+        if stat.S_ISREG(st.st_mode) and st.st_nlink > 1:
+            raise FsError("hard_link")
+
+
+def entry_stat(target):
+    try:
+        st = os.fstat(target.fd) if target.name is None else os.stat(target.name, dir_fd=target.fd, follow_symlinks=False)
+    except OSError as exc:
+        raise fs_error(exc)
+    return st
+
+
+def kind_of(st):
+    m = st.st_mode
+    return "directory" if stat.S_ISDIR(m) else "file" if stat.S_ISREG(m) else "symlink" if stat.S_ISLNK(m) else "other"
+
+
+def describe(name, st):
+    return {"name": clean(name, 255), "type": kind_of(st), "size": st.st_size if stat.S_ISREG(st.st_mode) else None, "mode": "%04o" % (st.st_mode & 0o7777), "mtime": int(st.st_mtime)}
+
+
+def open_file(target, flags):
+    """Opens the target as a regular file by the descriptor of its directory. Never follows a link, never blocks on a pipe."""
+    if target.name is None:
+        raise FsError("not_file")
+    # Looked at before it is opened, so that opening a pipe or a device is never attempted.
+    before = entry_stat(target)
+    if stat.S_ISLNK(before.st_mode):
+        raise FsError("is_link")
+    if not stat.S_ISREG(before.st_mode):
+        raise FsError("not_file")
+    try:
+        fd = os.open(target.name, flags | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=target.fd)
+    except OSError as exc:
+        raise fs_error(exc)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or (st.st_ino, st.st_dev) != (before.st_ino, before.st_dev):
+            raise FsError("not_file")
+        check_inside(target, st)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd, st
+
+
+def decode_content(data, limit):
+    content = data.get("content", "")
+    encoding = data.get("encoding", "utf8")
+    if not isinstance(content, str) or encoding not in ("utf8", "base64"):
+        raise FsError("bad_path")
+    try:
+        raw = content.encode("utf-8") if encoding == "utf8" else base64.b64decode(content, validate=True)
+    except Exception:
+        raise FsError("bad_path")
+    if len(raw) > limit:
+        raise FsError("too_large")
+    return raw
+
+
+def parse_mode(value, allowed_default=None):
+    if value is None:
+        return allowed_default
+    if not isinstance(value, str) or not re.fullmatch(r"[0-7]{3,4}", value):
+        raise FsError("bad_mode")
+    number = int(value, 8)
+    # No setuid, setgid or sticky bit, and nothing that anyone on the host could write to.
+    if number & 0o7000 or number & 0o002:
+        raise FsError("bad_mode")
+    return number
+
+
+def write_all(fd, raw):
+    view = memoryview(raw)
+    while view:
+        written = os.write(fd, view)
+        view = view[written:]
+
+
+def replace_file(target, st, raw):
+    """Puts new content in place of a file by writing a new file next to it and renaming over it, so a reader sees the old file or the new one."""
+    if st.st_uid != os.getuid():
+        # A new file would belong to this account, not to the owner of the old one.
+        raise FsError("permission")
+    tmp = ".piratebrig-%s.tmp" % os.urandom(8).hex()
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, st.st_mode & 0o777, dir_fd=target.fd)
+    except OSError as exc:
+        raise fs_error(exc)
+    try:
+        try:
+            os.fchmod(fd, st.st_mode & 0o777)
+            write_all(fd, raw)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.rename(tmp, target.name, src_dir_fd=target.fd, dst_dir_fd=target.fd)
+    except OSError as exc:
+        try:
+            os.unlink(tmp, dir_fd=target.fd)
+        except OSError:
+            pass
+        raise fs_error(exc)
+    except BaseException:
+        try:
+            os.unlink(tmp, dir_fd=target.fd)
+        except OSError:
+            pass
+        raise
+
+
+def closed(data, allowed):
+    if set(data) - {"v", "op", "path", "mode", "root", "deny"} - set(allowed):
+        raise FsError("bad_path")
+
+
+def op_fs_stat(data):
+    closed(data, ())
+    t = locate(data, write=False, follow_final=False)
+    try:
+        return {"entry": describe(t.name or "", entry_stat(t)), "path": clean(data["path"], 1024)}
+    finally:
+        t.close()
+
+
+def op_fs_list(data):
+    closed(data, ())
+    t = locate(data, write=False, follow_final=True)
+    try:
+        if t.name is None:
+            fd = os.dup(t.fd)
+        else:
+            fd = open_directory(t.fd, t.name)
+        try:
+            entries, cut = [], False
+            with os.scandir(fd) as it:
+                for e in it:
+                    if len(entries) >= FS_MAX_LIST:
+                        cut = True
+                        break
+                    try:
+                        entries.append(describe(e.name, e.stat(follow_symlinks=False)))
+                    except OSError:
+                        continue
+            entries.sort(key=lambda x: x["name"])
+            return {"entries": entries, "truncated": cut}
+        except OSError as exc:
+            raise fs_error(exc)
+        finally:
+            os.close(fd)
+    finally:
+        t.close()
+
+
+def op_fs_read(data):
+    closed(data, ("offset", "length"))
+    offset = data.get("offset", 0)
+    length = data.get("length", FS_MAX_READ)
+    if type(offset) is not int or type(length) is not int or offset < 0 or not 1 <= length <= FS_MAX_READ:
+        raise FsError("bad_path")
+    t = locate(data, write=False, follow_final=True)
+    try:
+        fd, st = open_file(t, os.O_RDONLY)
+        try:
+            chunk = os.pread(fd, length, offset)
+        except OSError as exc:
+            raise fs_error(exc)
+        finally:
+            os.close(fd)
+        try:
+            text, encoding = chunk.decode("utf-8", "strict"), "utf8"
+            if "\x00" in text:
+                raise ValueError
+        except ValueError:
+            text, encoding = base64.b64encode(chunk).decode("ascii"), "base64"
+        return {"size": st.st_size, "offset": offset, "length": len(chunk), "eof": offset + len(chunk) >= st.st_size, "encoding": encoding, "content": text}
+    finally:
+        t.close()
+
+
+def op_fs_create(data):
+    closed(data, ("directory", "content", "encoding", "fmode"))
+    directory = data.get("directory", False)
+    if type(directory) is not bool or (directory and ("content" in data or "encoding" in data)):
+        raise FsError("bad_path")
+    raw = b"" if directory else decode_content(data, FS_MAX_WRITE)
+    mode = parse_mode(data.get("fmode"), 0o755 if directory else 0o600)
+    t = locate(data, write=True)
+    try:
+        if t.name is None:
+            raise FsError("exists")
+        try:
+            if directory:
+                os.mkdir(t.name, mode, dir_fd=t.fd)
+            else:
+                fd = os.open(t.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode, dir_fd=t.fd)
+                try:
+                    write_all(fd, raw)
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+        except OSError as exc:
+            raise fs_error(exc)
+        return {"created": "directory" if directory else "file", "size": len(raw)}
+    finally:
+        t.close()
+
+
+def op_fs_write(data):
+    closed(data, ("content", "encoding"))
+    raw = decode_content(data, FS_MAX_WRITE)
+    t = locate(data, write=True)
+    try:
+        fd, st = open_file(t, os.O_RDONLY)
+        os.close(fd)
+        replace_file(t, st, raw)
+        return {"written": len(raw)}
+    finally:
+        t.close()
+
+
+def op_fs_modify(data):
+    action = data.get("action")
+    if action == "append":
+        closed(data, ("action", "content", "encoding"))
+        raw = decode_content(data, FS_MAX_WRITE)
+        t = locate(data, write=True)
+        try:
+            fd, st = open_file(t, os.O_WRONLY | os.O_APPEND)
+            try:
+                write_all(fd, raw)
+                os.fsync(fd)
+            except OSError as exc:
+                raise fs_error(exc)
+            finally:
+                os.close(fd)
+            return {"appended": len(raw)}
+        finally:
+            t.close()
+    if action == "replace_text":
+        closed(data, ("action", "old", "new", "expected"))
+        old, new, expected = data.get("old"), data.get("new"), data.get("expected")
+        if not isinstance(old, str) or not old or len(old) > 2048 or not isinstance(new, str) or len(new) > 8192 or type(expected) is not int or not 1 <= expected <= 100:
+            raise FsError("bad_path")
+        t = locate(data, write=True)
+        try:
+            fd, st = open_file(t, os.O_RDONLY)
+            try:
+                if st.st_size > FS_MAX_EDIT_FILE:
+                    raise FsError("too_large")
+                try:
+                    text = os.pread(fd, FS_MAX_EDIT_FILE + 1, 0).decode("utf-8", "strict")
+                except UnicodeDecodeError:
+                    raise FsError("not_text")
+                except OSError as exc:
+                    raise fs_error(exc)
+            finally:
+                os.close(fd)
+            found = text.count(old)
+            if found != expected:
+                raise FsError("count_mismatch")
+            raw = text.replace(old, new).encode("utf-8")
+            if len(raw) > FS_MAX_EDIT_FILE:
+                raise FsError("too_large")
+            replace_file(t, st, raw)
+            return {"replaced": found, "size": len(raw)}
+        finally:
+            t.close()
+    if action == "chmod":
+        closed(data, ("action", "fmode"))
+        mode = parse_mode(data.get("fmode"))
+        if mode is None:
+            raise FsError("bad_mode")
+        t = locate(data, write=True)
+        try:
+            if t.name is None:
+                raise FsError("outside_scope")
+            try:
+                fd = os.open(t.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=t.fd)
+            except OSError as exc:
+                raise fs_error(exc)
+            try:
+                st = os.fstat(fd)
+                if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+                    raise FsError("not_file")
+                check_inside(t, st)
+                os.fchmod(fd, mode)
+            except OSError as exc:
+                raise fs_error(exc)
+            finally:
+                os.close(fd)
+            return {"mode": "%04o" % mode}
+        finally:
+            t.close()
+    if action == "rename":
+        closed(data, ("action", "to"))
+        t = locate(data, write=True)
+        try:
+            u = locate(data, write=True, key="to")
+        except BaseException:
+            t.close()
+            raise
+        try:
+            if t.name is None or u.name is None:
+                raise FsError("outside_scope")
+            st = entry_stat(t)
+            if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
+                raise FsError("not_file")
+            check_inside(t, st)
+            try:
+                os.stat(u.name, dir_fd=u.fd, follow_symlinks=False)
+                raise FsError("exists")
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                raise fs_error(exc)
+            try:
+                if stat.S_ISDIR(st.st_mode):
+                    os.rename(t.name, u.name, src_dir_fd=t.fd, dst_dir_fd=u.fd)
+                else:
+                    # A link, then removing the old name: unlike a rename it never replaces something that appeared in the meantime.
+                    os.link(t.name, u.name, src_dir_fd=t.fd, dst_dir_fd=u.fd, follow_symlinks=False)
+                    os.unlink(t.name, dir_fd=t.fd)
+            except OSError as exc:
+                raise fs_error(exc)
+            return {"renamed": True}
+        finally:
+            u.close()
+            t.close()
+    raise FsError("bad_path")
+
+
+def op_fs_delete(data):
+    closed(data, ())
+    t = locate(data, write=True)
+    try:
+        if t.name is None:
+            raise FsError("outside_scope")
+        st = entry_stat(t)
+        try:
+            if stat.S_ISREG(st.st_mode):
+                # Removing a name never touches the other names of a hard-linked file, so there is nothing to refuse here.
+                os.unlink(t.name, dir_fd=t.fd)
+            elif stat.S_ISDIR(st.st_mode):
+                if t.root_dev is not None and st.st_dev != t.root_dev:
+                    raise FsError("outside_scope")
+                os.rmdir(t.name, dir_fd=t.fd)
+            elif stat.S_ISLNK(st.st_mode):
+                raise FsError("is_link")
+            else:
+                raise FsError("not_file")
+        except OSError as exc:
+            raise fs_error(exc)
+        return {"deleted": kind_of(st)}
+    finally:
+        t.close()
 
 
 def op_exec(data):
@@ -213,19 +832,27 @@ def op_exec(data):
     return run_program(argv, timeout, max_bytes, kube_environment() if profile == "kube" else ENVIRONMENT)
 
 
-HANDLERS = {"hello": op_hello, "exec": op_exec, "sys.resources": op_resources}
+HANDLERS = {"hello": op_hello, "exec": op_exec, "sys.resources": op_resources, "fs.list": op_fs_list, "fs.stat": op_fs_stat, "fs.read": op_fs_read,
+            "fs.create": op_fs_create, "fs.write": op_fs_write, "fs.modify": op_fs_modify, "fs.delete": op_fs_delete}
+
+
+def fail(code):
+    sys.stdout.write(json.dumps({"v": 2, "helper": VERSION, "error": code}, separators=(",", ":")))
+    sys.stdout.flush()
+    sys.exit(3)
 
 
 def version_two(data):
     """A closed table of operations. A field this helper does not know, or an operation it does not have, is refused."""
-    if data.get("op") not in HANDLERS or (data["op"] != "exec" and set(data) - {"v", "op"}):
+    operation = data.get("op")
+    if operation not in HANDLERS or (operation != "exec" and not operation.startswith("fs.") and set(data) - {"v", "op"}):
         refuse()
     try:
-        result = HANDLERS[data["op"]](data)
+        result = HANDLERS[operation](data)
+    except FsError as exc:
+        fail(exc.code)
     except (OSError, ValueError, IndexError):
-        sys.stdout.write(json.dumps({"v": 2, "helper": VERSION, "error": "unsupported"}, separators=(",", ":")))
-        sys.stdout.flush()
-        sys.exit(3)
+        fail("io_error" if operation.startswith("fs.") else "unsupported")
     sys.stdout.write(json.dumps({"v": 2, "helper": VERSION, "ok": True, "result": result}, ensure_ascii=True, separators=(",", ":")))
     sys.stdout.flush()
     sys.exit(0)

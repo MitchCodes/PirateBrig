@@ -54,7 +54,7 @@ public class SshTypedTests
     [Fact]
     public void The_helper_this_broker_carries_is_version_two_and_its_digest_is_that_of_the_file_in_the_repository()
     {
-        Assert.Equal("2.0.0", HelperAssets.Version);
+        Assert.Equal("2.1.0", HelperAssets.Version);
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "target", "piratebrig-exec"))) dir = dir.Parent;
         Assert.NotNull(dir);
