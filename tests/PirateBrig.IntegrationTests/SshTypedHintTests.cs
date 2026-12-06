@@ -81,6 +81,25 @@ public class SshTypedHintTests
     }
 
     [Fact]
+    public async Task The_read_tools_use_the_words_an_agent_searches_for_so_a_keyword_search_finds_them()
+    {
+        // A client that hides tools behind a keyword search (Hermes does) only finds a tool by words in its name and description:
+        // a question about "deployments" or "what is running" must reach the Kubernetes and Docker tools.
+        await using var b = await ArrangeAsync(Config(new { read = "allow" }));
+        await using var c = await b.AgentAsync();
+        var tools = (await c.SendAsync(PirateBrig.Core.IpcMethods.ToolsList, new { }, CancellationToken.None)).Result!.Value.GetProperty("tools").EnumerateArray()
+            .ToDictionary(t => t.GetProperty("name").GetString()!, t => t.GetProperty("description").GetString()!);
+        Assert.Contains("docker_read", string.Join(' ', tools.Keys));
+        Assert.Contains("running", tools["ssh_docker_read"]);
+        Assert.Contains("docker ps", tools["ssh_docker_read"]);
+        Assert.Contains("deployments", SshConnectorDescription("kubernetes_read"));
+        Assert.Contains("running", SshConnectorDescription("kubernetes_read"));
+    }
+
+    private static string SshConnectorDescription(string operation) =>
+        new SshConnector(null!).Operations.First(o => o.Name == operation).Description;
+
+    [Fact]
     public async Task The_connection_list_says_what_to_do_when_a_tool_it_names_is_missing_from_the_clients_own_list()
     {
         await using var b = await ArrangeAsync(Config(new { read = "allow" }));
