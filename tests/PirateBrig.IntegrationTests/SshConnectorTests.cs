@@ -534,6 +534,9 @@ public class SshRuleTests
         Assert.Contains("localhost", tools["ssh_exec"]);
         Assert.Contains("your own shell tool", tools["ssh_exec"]);
         Assert.Contains("ssh_rules", tools["ssh_exec"]);
+        // It also says to use a typed tool where one fits, where the model reads it.
+        Assert.Contains("use it instead of a command", tools["ssh_exec"]);
+        Assert.Contains("typed tools", tools["ssh_rules"]);
 
         // Each fixed tool says when to call it, and what it does not do.
         Assert.Contains("first", tools["connections_list"]);

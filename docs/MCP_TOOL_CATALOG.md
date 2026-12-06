@@ -350,8 +350,8 @@ These come from connections, not from the resource model above, and appear only 
 
 | Tool | Kind | What it does |
 |---|---|---|
-| `ssh_exec` | argv command | Runs one program with arguments (no shell string) under the connection's rules |
-| `ssh_rules` | read, fixed | The patterns that decide `ssh_exec` for this agent |
+| `ssh_exec` | argv command | Runs one program with arguments (no shell string) under the connection's rules. Its description says to use a typed tool where one fits. When a command waits for approval and an offered typed tool does the same job (for example `docker ps` and `ssh_docker_read`), the answer carries a `hint` naming that tool; the hint grants and approves nothing, is matched on the words of the command (never run or parsed as shell), and names only a tool this agent holds a permission for |
+| `ssh_rules` | read, fixed | The patterns that decide `ssh_exec` for this agent, and per connection `typedTools`, the typed tools the agent is offered there |
 | `ssh_permissions` | read, fixed | Each typed operation with its setting, the agent's grant, how it runs (`via`: `helper` or `login_shell`) and the effective result (`runs_at_once` or `needs_approval`; a class that is off is not offered, so there is no `refused`); per connection the `mode` and a `transport` description (which sections use which, program locations, which changes need `sudo`, limits); containers, namespaces, whether Allow everything is on. It does not report the helper's state: the connection test does (corrected 2026-12-05, ADR 048) |
 | `ssh_files` | read, fixed | General and per-path file verbs, never-touch paths, how to spell a path, `via` and the limits that apply (on the login shell: content at most 6 KiB, text only, read at most 48 KiB); only verbs the agent holds a grant for |
 | `ssh_system_resources` | read | Load, memory, swap, disks, network counters, kernel |

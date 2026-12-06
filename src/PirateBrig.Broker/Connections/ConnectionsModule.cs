@@ -151,7 +151,7 @@ public sealed class ConnectionsModule
         };
         // Offered only to an agent that may run commands on at least one SSH connection, so it can see what those commands may be.
         if (SshConnectionsFor(principal.Id).Count > 0)
-            tools.Add(Fixed(ToolSshRules, "Show the SSH command rules", "Call this before ssh_exec, or when ssh_exec was refused or asked for approval, to see which commands run at once and which are always refused on each SSH connection you may use, and how to send a command so it matches. Read-only; it runs nothing, and it is not a way to run a command.",
+            tools.Add(Fixed(ToolSshRules, "Show the SSH command rules", "Call this before ssh_exec, or when ssh_exec was refused or asked for approval, to see which typed tools you have on each connection (use one instead of a command where it fits), which commands run at once and which are always refused on each SSH connection you may use, and how to send a command so it matches. Read-only; it runs nothing, and it is not a way to run a command.",
                 Schema.Obj([], ("connection", Schema.Id("Id of one SSH connection. Leave out to see them all."))), SshRulesAsync, readOnly: true));
         if (SshConnectionsFor(principal.Id, covers: SshTypedOperationCovered).Any(f => SshTypedRows(principal.Id, f.Connection).Count > 0))
             tools.Add(Fixed(ToolSshPermissions, "Show what you may look at and change on a host", "Call this first on a Linux host, before choosing a tool, to see on each SSH connection you may use which typed tools you have (system resources, and the systemd, Docker, Kubernetes and file tools as the owner switches them on), how each is set (runs at once, needs a person's approval, or is not offered), and which limits apply. Prefer these typed tools to ssh_exec where one fits. Read-only; it runs nothing, and it is not a way to do anything.",
@@ -253,18 +253,40 @@ public sealed class ConnectionsModule
                 var request = Approvals.Request(call.Principal.Id, connection, op.Name, args, decision.Check!, "requested by the agent", op.Risk);
                 call.OperationId = request.Id;
                 Notify(request, connection);
-                return Pending(request);
+                return Pending(request, connector.Type == "ssh" && op.Name == "exec" ? TypedToolHint(call.Principal.Id, connection, args) : null);
             default:
                 var result = await ExecuteAsync(connector, op, connection, config, args, decision.AllowAll, decision.RawShell, ct).ConfigureAwait(false);
                 return new { status = "done", connection = connection.Id, operation = op.Name, result };
         }
     }
 
-    private static object Pending(ApprovalRecord r) => new
+    private static object Pending(ApprovalRecord r, string? hint = null) => hint is null
+        ? new
+        {
+            status = "approval_required", requestId = r.Id, summary = r.Summary, expiresAt = r.ExpiresAt,
+            next = "A human has been asked. Call approval_wait with this requestId to wait for the decision.",
+        }
+        : new
+        {
+            status = "approval_required", requestId = r.Id, summary = r.Summary, expiresAt = r.ExpiresAt,
+            next = "A human has been asked. Call approval_wait with this requestId to wait for the decision.",
+            hint,
+        };
+
+    /// <summary>
+    /// For a command that waits for approval: the typed tool that does the same job, when this agent is offered it on this connection. Naming it lets an agent
+    /// that sent a command out of habit use the tool instead. It grants and approves nothing, and says nothing about a tool the agent cannot reach.
+    /// </summary>
+    private string? TypedToolHint(string principalId, ConnectionRecord connection, JsonElement args)
     {
-        status = "approval_required", requestId = r.Id, summary = r.Summary, expiresAt = r.ExpiresAt,
-        next = "A human has been asked. Call approval_wait with this requestId to wait for the decision.",
-    };
+        if (SshTypedHints.For(args) is not var (operation, action)) return null;
+        var row = SshTypedRows(principalId, connection).FirstOrDefault(r => r.Operation == operation);
+        if (row is null) return null;
+        var tool = ConnectorRegistry.ToolName("ssh", operation);
+        var how = action is null ? "" : $" with action {action}";
+        var effect = row.Setting == AccessMode.Review || !row.Allow ? "it may also ask for approval" : "it runs at once";
+        return $"The tool {tool}{how} does this without a command, and {effect} (ssh_permissions has the details). Use it for this kind of request; you may stop waiting for this one and call it now.";
+    }
 
     private async Task<object?> ExecuteAsync(IConnector connector, OperationDef op, ConnectionRecord connection, JsonElement config, JsonElement args, bool allowAll, bool rawShell, CancellationToken ct)
     {
@@ -580,13 +602,15 @@ public sealed class ConnectionsModule
                 id = connection.Id, name = connection.Name, enabled = connection.Enabled,
                 // What your own permission does on top of the lists: the same rule the broker applies when you run a command.
                 yourAccess = new { exec = allows.Count > 0 ? "allow" : "ask", allowAll = allows.Any(g => g.AllowAll), rawShell = allows.Any(g => g.AllowAll && g.RawShell) },
+                // The typed tools offered on this host, so an agent reading the command rules also sees what to use instead of a command (ssh_permissions has the detail).
+                typedTools = SshTypedRows(call.Principal.Id, connection).Select(r => ConnectorRegistry.ToolName("ssh", r.Operation)).ToList(),
                 rules,
             });
         }
         return Task.FromResult<object>(new
         {
             connections = list,
-            howRulesWork = "A command runs at once only if the whole command matches one allowed pattern and no denied pattern. The command is the words you send, joined by single spaces; a word is wrapped in single quotes if it has anything other than letters, digits and _-./:,@%+= in it, so the two words a and b c become: a 'b c'. Patterns are regular expressions that must match all of it. A denied command is always refused, whatever your permission is. A command that matches neither list is not refused: ssh_exec answers approval_required and a person decides, unless yourAccess.allowAll is true. With rawShell, a denied pattern is searched for anywhere in the text instead.",
+            howRulesWork = "Before choosing a command, check typedTools: where a typed tool covers the task (for example ssh_docker_read to list containers, ssh_systemd_read for services, ssh_system_resources, the ssh_fs_ tools for files), use it instead of ssh_exec; it needs no command and may run at once where the owner allowed it, while most commands wait for a person. A command runs at once only if the whole command matches one allowed pattern and no denied pattern. The command is the words you send, joined by single spaces; a word is wrapped in single quotes if it has anything other than letters, digits and _-./:,@%+= in it, so the two words a and b c become: a 'b c'. Patterns are regular expressions that must match all of it. A denied command is always refused, whatever your permission is. A command that matches neither list is not refused: ssh_exec answers approval_required and a person decides, unless yourAccess.allowAll is true. With rawShell, a denied pattern is searched for anywhere in the text instead.",
         });
     }
 

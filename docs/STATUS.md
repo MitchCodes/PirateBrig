@@ -166,14 +166,16 @@ The 0.5 documents (ADR 047, the tool catalog and CONNECTIONS) said `ssh_permissi
 
 ## Test results
 
-Last run 2026-12-05 (`scripts/test.ps1`), Debug build, Windows 10 Pro 19045, .NET SDK 10.0.402, after typed operations without the helper (ADR 048, version 0.6). WSL was available; the Docker engine was down on this PC, so the 4 Docker tests were skipped. A first run of the same code had one failure (a cache of home folders shared by every test in the process, so a Kubernetes test saw an answer another test had stored); the cache is now kept per connector and the run below is the second.
+Last run 2026-12-06 (`scripts/test.ps1`), Debug build, Windows 10 Pro 19045, .NET SDK 10.0.402, after the typed-tool pointers for agents (see below). WSL was available; the Docker engine was down on this PC, so the 4 Docker tests were skipped.
 
 | Suite | Tests | Result |
 |---|---|---|
 | PirateBrig.UnitTests | 261 | all passed |
-| PirateBrig.IntegrationTests | 892 | 888 passed, 4 skipped (Docker engine unavailable), none failed |
+| PirateBrig.IntegrationTests | 911 | 907 passed, 4 skipped (Docker engine unavailable), none failed |
 | PirateBrig.SecurityTests | 121 | all passed |
 | Portal front end (vitest) | 142 | all passed |
+
+**Typed-tool pointers (2026-12-06).** On the production site an agent (Hermes) found `ssh_docker_read`, read its details and still sent `docker ps` through `ssh_exec`, which waited for review; the broker had offered the tool, so this was the agent's choice, not a broker fault. The `ssh_exec` and `ssh_rules` descriptions and `howRulesWork` now say to use a typed tool where one fits, `ssh_rules` lists `typedTools` per connection, and an `ssh_exec` answer of `approval_required` carries a `hint` naming the matching tool the agent is offered. This lowers the odds of the same choice; it cannot force it, and it has not been tried against Hermes or any real client. The earlier 2026-12-05 run (0.6, after typed operations without the helper) had 892 integration tests (888 passed, 4 skipped); its first run had one failure (a cache of home folders shared across tests), fixed by keeping the cache per connector.
 
 The 2026-12-04 run (0.5) had 261 unit, 796 integration (4 skipped), 121 security and 130 front-end tests. The 2026-12-03 run, with WSL and Docker available, had 261 unit, 566 integration (none skipped), 121 security and 96 front-end tests, all passing.
 
