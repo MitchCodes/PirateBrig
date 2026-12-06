@@ -90,7 +90,8 @@ internal static class ShellFrame
 public sealed partial class SshConnector
 {
     private static readonly Regex HomePath = new("^/[A-Za-z0-9_./-]{0,200}\\z", RegexOptions.CultureInvariant);
-    private static readonly ConcurrentDictionary<string, (string Home, DateTimeOffset Until)> Homes = new(StringComparer.Ordinal);
+    // Kept per connector, not per process: a connector belongs to one broker, so a stale answer cannot reach another one.
+    private readonly ConcurrentDictionary<string, (string Home, DateTimeOffset Until)> Homes = new(StringComparer.Ordinal);
     private static readonly TimeSpan HomeLife = TimeSpan.FromMinutes(10);
 
     /// <summary>

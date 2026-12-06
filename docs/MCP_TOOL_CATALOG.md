@@ -352,8 +352,8 @@ These come from connections, not from the resource model above, and appear only 
 |---|---|---|
 | `ssh_exec` | argv command | Runs one program with arguments (no shell string) under the connection's rules |
 | `ssh_rules` | read, fixed | The patterns that decide `ssh_exec` for this agent |
-| `ssh_permissions` | read, fixed | Each typed operation with its setting, the agent's grant and the effective result (`runs_at_once`, `needs_approval`, `refused`); containers, namespaces, Allow everything, program locations, helper state |
-| `ssh_files` | read, fixed | General and per-path file verbs, never-touch paths, how to spell a path, limits; only verbs the agent holds a grant for |
+| `ssh_permissions` | read, fixed | Each typed operation with its setting, the agent's grant, how it runs (`via`: `helper` or `login_shell`) and the effective result (`runs_at_once` or `needs_approval`; a class that is off is not offered, so there is no `refused`); per connection the `mode` and a `transport` description (which sections use which, program locations, which changes need `sudo`, limits); containers, namespaces, whether Allow everything is on. It does not report the helper's state: the connection test does (corrected 2026-12-05, ADR 048) |
+| `ssh_files` | read, fixed | General and per-path file verbs, never-touch paths, how to spell a path, `via` and the limits that apply (on the login shell: content at most 6 KiB, text only, read at most 48 KiB); only verbs the agent holds a grant for |
 | `ssh_system_resources` | read | Load, memory, swap, disks, network counters, kernel |
 | `ssh_systemd_read`, `_update`, `_write` | typed | systemd listing, status and journal; start, stop, restart, reload, try_restart; enable, disable, mask, unmask, daemon_reload |
 | `ssh_docker_read`, `_update`, `_write`, `_delete` | typed | list, inspect, logs, stats, images; start, stop, restart, pause, unpause; pull, rename, restart policy; remove container or image. Optionally only named containers |

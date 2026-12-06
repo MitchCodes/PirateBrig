@@ -143,10 +143,17 @@ The same file now also answers version 2 requests, which carry an `op`. Version 
 
 The broker embeds the reviewed text and its SHA-256. The connection test sends `hello` and reports `helperReviewed` as `matches`, `differs`, `older` or `unknown`, and `typedOperations` as `ready` or `not_ready`. That makes drift visible; it does not stop it, and a replaced helper could lie about its digest, so keep the file owned by root and unwritable by the SSH account. The portal's Host setup tab (and `admin.ssh.setup`) generates the install steps, including the sudoers lines for the classes that are on. The path examples in `tests/fixtures/fs_paths.json` are read by the broker's tests, the helper's tests and the portal's tests so the three spellings of the path rules cannot drift. Not covered: a bind mount inside an allowed folder, `openat2` (not used yet), and a real busy host.
 
+### Without the helper
+
+Since ADR 048 the helper is a choice, not a requirement for typed operations. A connection that does not use it (`mode: standard` with sections in `viaShell`) runs fixed commands through the account's login shell instead; nothing is installed for the broker's own programs, and the helper's confinement (forced command, held descriptors, real-path checks on the host) does not apply. The helper remains the recommended path for Files and for any account that should be able to do nothing else.
+
 ### Tests
 
 | Test | What it shows |
 |---|---|
+| `SshShellTests`, `SshShellWslTests` | The frame (nonce, noise before the answer, forged and missing markers, exit status), argv rendering and hostile values for systemd, Docker, Kubernetes and system resources through the login shell; the same frame run under real `dash` and `bash` in WSL |
+| `SshShellFilesTests`, `SshShellFilesWslTests` | The five file verbs through constant scripts: the frozen script text, hostile paths and content, floors on the real path, link and hard-link refusal, sha256 guard, 6 KiB limit; the scripts run on a synthetic tree in WSL (atomic create, replace keeps the mode, append, rename, delete never recursive, a swapped path refused) |
+| `SshShellDescribeTests`, `SshSetupTests` | `ssh_permissions` and `ssh_files` say which transport each operation uses; the setup text for the login shell never handles a password and never adds a forced command |
 | `SshStrictModeRuleTests` | Strict mode and helper path are validated; raw shell and relative paths are Blocked even under allow-all; hostile text never appears in the command line, only inside the base64 word; the answer is parsed strictly (extra fields, wrong types, both status and signal, a cut answer are rejected); a missing helper, a timeout and a bad request are told apart |
 | `SshStrictModeFixtureTests` | Against the WSL sshd: a corpus of hostile words returns exactly, through both a plain key and the forced-command key; injection attempts create no file; clean environment, working directory and no input; output cap, timeout and process-group kill; missing program, exit code and signal; a forced-command key that is refused for any other command, for another program path, and for trailing commands; the helper run directly refuses 12 malformed requests |
 

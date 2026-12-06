@@ -32,7 +32,6 @@ public class SshShellFilesTests
         Assert.True(created.Ok, created.Error?.Code + " " + created.Result?.GetRawText());
         Assert.True((await b.AdminCallAsync("admin.connections.set_enabled", new { id = "box", enabled = true })).Ok);
         Assert.True((await b.AdminCallAsync("admin.grants.add", new { principalId = Agent, connectionId = "box", operation = "*", mode = "allow", allowAll = false })).Ok);
-        SshConnector.ForgetHostPaths();
         return (b, runner);
     }
 

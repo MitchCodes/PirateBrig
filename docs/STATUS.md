@@ -136,18 +136,46 @@ Added under ADR 043 to 047 on 2026-12-04 (version 0.5), in eight phases, each co
 - **Races on a busy host, bind mounts inside an allowed folder and `openat2`** (not used).
 - **CI.** The runners have no WSL, so the WSL tests skip there; that has not been run yet.
 
+## Typed operations without the helper (login shell)
+
+Added under ADR 048 on 2026-12-05 (version 0.6), in eight phases, each committed and tested on its own. Built and tested on synthetic fixtures only: a recording runner for the commands the broker sends, real `dash` and `bash` in WSL Ubuntu for the frame and the file scripts on a synthetic tree under `/tmp`, and the portal against a mock API.
+
+### Built and tested
+
+| Piece | State |
+|---|---|
+| Setting | `viaShell` (closed set, fixed order, omitted when empty); strict + `viaShell` refused; a standard section that is on but not listed refused; Allow everything now needs key sign-in under the helper (a 0.5 hole) |
+| Frame | Constant `sh -c` frame with a 128-bit nonce, noise before the answer dropped, missing, repeated, misordered or wrong-nonce markers rejected, `outcome_unknown` for a change that cannot be read back, never retried; `env -i`, `timeout -k`, account home from a cached `getent` |
+| Sections | system resources (no CPU percent), systemd, Docker and Kubernetes through the argv the helper path already builds, with `sudo -n` only where root is needed |
+| Files | All five verbs through constant per-verb scripts; real-path link refusal, hard-link refusal in entry mode, SHA-256 guard for replace_text, atomic create and replace, no recursive delete; content at most 6 KiB, reads at most 48 KiB; the scripts run in WSL against a synthetic tree |
+| Agent text | `ssh_permissions` (`mode`, `transport`, per-operation `via`, program locations) and `ssh_files` (`via`, limits), server instructions, operation descriptions |
+| Test | `quoting`, `framing`, `shellNoise`, `shellTools.missing`, `typedOperations` for a connection with `viaShell` |
+| Setup | `admin.ssh.setup` for a login-shell connection (`transport`), text that never handles the account's password and adds no forced command |
+| Portal | Choice between the reviewed helper and the login shell; "Allow through password" (or "Allow through the login shell") per section behind a confirmation, a typed one for Files; "Use key sign-in" and the "Use Strict mode" callout removed; folding sections that start open when set; Host setup for both transports; "Switch to a PirateBrig-made key"; a new host opens on Host setup. Walked in the built-in browser at desktop and phone widths against a mock API |
+
+### Corrections to 0.5
+
+The 0.5 documents (ADR 047, the tool catalog and CONNECTIONS) said `ssh_permissions` returned a `refused` result, the program locations and the helper state. The 0.5 code returned none of these. They are corrected, and the program locations and the transport are now returned.
+
+### Not verified
+
+- **A real host.** No real `~/.bashrc` or `~/.zshenv`, non-POSIX login shell (fish, csh), busybox or non-GNU tool set, real `sudo -n`, or real password authentication (the WSL fixture uses the same exec channel with a key).
+- **Large outputs through SSH.NET with the frame**, and the check-then-act window on a busy host.
+- **The riskiest part:** all five file verbs through a shell, on an unconfined account. It was built to the owner's decision and tested on a synthetic tree; it has the weaknesses ADR 048 lists, which the reviewed helper does not.
+- **CI.** The runners have no WSL, so the WSL tests skip there.
+
 ## Test results
 
-Last run 2026-12-04 (`scripts/test.ps1`), Debug build, Windows 10 Pro 19045, .NET SDK 10.0.402, after the typed Linux host operations (ADR 043 to 047, version 0.5). WSL was available; the Docker engine was down on this PC, so the 4 Docker tests were skipped.
+Last run 2026-12-05 (`scripts/test.ps1`), Debug build, Windows 10 Pro 19045, .NET SDK 10.0.402, after typed operations without the helper (ADR 048, version 0.6). WSL was available; the Docker engine was down on this PC, so the 4 Docker tests were skipped. A first run of the same code had one failure (a cache of home folders shared by every test in the process, so a Kubernetes test saw an answer another test had stored); the cache is now kept per connector and the run below is the second.
 
 | Suite | Tests | Result |
 |---|---|---|
 | PirateBrig.UnitTests | 261 | all passed |
-| PirateBrig.IntegrationTests | 796 | 792 passed, 4 skipped (Docker engine unavailable), none failed |
+| PirateBrig.IntegrationTests | 892 | 888 passed, 4 skipped (Docker engine unavailable), none failed |
 | PirateBrig.SecurityTests | 121 | all passed |
-| Portal front end (vitest) | 130 | all passed |
+| Portal front end (vitest) | 142 | all passed |
 
-The 2026-12-03 run, with WSL and Docker available, had 261 unit, 566 integration (none skipped), 121 security and 96 front-end tests, all passing.
+The 2026-12-04 run (0.5) had 261 unit, 796 integration (4 skipped), 121 security and 130 front-end tests. The 2026-12-03 run, with WSL and Docker available, had 261 unit, 566 integration (none skipped), 121 security and 96 front-end tests, all passing.
 
 On GitHub's hosted Windows runners there is no WSL, so the 19 WSL-dependent integration tests report as skipped there; that has not been run yet.
 

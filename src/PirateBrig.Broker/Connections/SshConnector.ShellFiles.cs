@@ -23,12 +23,10 @@ public sealed partial class SshConnector
     private const int ChunkChars = 2048;
     private const int RealBatch = 48;
 
-    private static readonly ConcurrentDictionary<string, (string Real, DateTimeOffset Until)> Reals = new(StringComparer.Ordinal);
+    // Per connector, like the home folders: a connector belongs to one broker.
+    private readonly ConcurrentDictionary<string, (string Real, DateTimeOffset Until)> Reals = new(StringComparer.Ordinal);
     /// <summary>How long where a protected place really is may be remembered. Short, because a link made on the host changes the answer.</summary>
     private static readonly TimeSpan RealLife = TimeSpan.FromSeconds(30);
-
-    /// <summary>Forgets what was learned about the host's folders (home, real paths). For tests that rebuild the host's tree.</summary>
-    internal static void ForgetHostPaths() { Reals.Clear(); Homes.Clear(); }
 
     // ---------------------------------------------------------------- the scripts (constant text; frozen by tests)
     // No single quote may appear in any of them: the command line then carries each as one plain quoted word.

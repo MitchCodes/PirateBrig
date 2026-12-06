@@ -30,6 +30,7 @@ Trust boundaries: AI/client to adapter; adapter to isolated broker; human admin 
 | T22 Maintenance-window abuse | DST/clock change extends grant | Explicit timezone, conservative interval evaluation, clock health | DST folds/gaps and clock rollback block unauthorized starts. |
 | T23 Data exfiltration via allowed reads | Sensitive logs/topology sent to hosted model | Per-source release policy, minimized DTOs, optional logs off | Strict mode returns only structured safe fields. User must accept remaining data release. |
 | T24 Backup compromise | DB backup contains sensitive context or secrets inaccessible after restore | Separate encrypted backups/key recovery, access controls, restore drill | Fresh-host recovery; do not place all recovery keys beside ciphertext. |
+| T25 Login-shell typed operations | An agent or a hostile host turns the unconfined shell path into command execution, or races a file action | Constant frame and per-verb scripts (agent values only as positional parameters, exact quoting), clean environment, nonce-checked frame, real-path link refusal, floors on spelled and real path, no recursive delete, 6 KiB limit, owner's per-section confirmation | Hostile-value corpus per field, frame forgery and noise cases, scripts run under dash and bash on a real tree. Not defended: an unconfined account (anyone with the sign-in), start-up files, and the check-then-act window; the reviewed helper is the stronger choice. |
 
 ## Highest-priority gates
 

@@ -59,9 +59,9 @@ Linux hosts, then **New connection**.
 | Review | A summary, and the broker's own preview of what it will add |
 | Verify | The broker connects, compares the host key and tries the credential. You switch the connection on when the check passes |
 
-**SSH host.** On an SSH connection set Strict mode with key sign-in, then under "What the broker may look at and change" choose Off, Allow or Review for system resources, systemd, Docker, Kubernetes and files. Choose "make a key pair" for the key. The connection's **Host setup** tab shows the public key and a block of instructions to hand to your own AI agent, which sets the host up after showing you its plan. Run **Test** afterwards: it reports whether the helper on the host is the reviewed one and whether typed operations are ready. Details are in CONNECTIONS.md.
+**SSH host.** On an SSH connection choose how PirateBrig reaches the host: the reviewed helper (recommended: Strict mode, key sign-in, a one-time setup) or the login shell (no helper, works with a password or a key, less secure). Then under "What the broker may look at and change" choose Off, Allow or Review for system resources, systemd, Docker, Kubernetes and files; with the login shell each section is first allowed with its own "Allow through password" button, after a warning. Choose "make a key pair" for the key. The connection's **Host setup** tab shows the public key and a block of instructions to hand to your own AI agent, which sets the host up after showing you its plan. Run **Test** afterwards: it reports whether the helper on the host is the reviewed one (or, for the login shell, whether quoting and the answer frame work and the programs are there) and whether typed operations are ready. Details are in CONNECTIONS.md.
 
-A real host needs the small reviewed helper installed by hand first (TARGET_HELPER.md). A new connection is created switched off.
+A host reached through the helper needs the small reviewed helper installed first (TARGET_HELPER.md); one reached through the login shell needs an account and, for what you allowed, a few sudo lines, which the Host setup tab writes. A new connection is created switched off.
 
 Each connection has its own page: check it, switch it on or off, edit it, replace its host key pin, change who has access, turn log sources on or off, see its recent activity, or remove it.
 

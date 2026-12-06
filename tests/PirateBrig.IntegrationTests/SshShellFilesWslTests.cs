@@ -55,7 +55,6 @@ public class SshShellFilesWslTests
             $"printf 'a: 1\\nb: 2\\n' > {T}/srv/app/config.yml && echo other > {T}/srv/other/o.txt && ln -s {T}/srv/other {T}/srv/app/ln && ln {T}/srv/other/o.txt {T}/srv/app/hard && " +
             $"printf '\\001\\002binary\\377' > {Home}/work/bin.dat && ln -s {Home}/work/a.txt {Home}/work/alink.txt && echo out > {T}/outside/x.txt");
         Assert.True(code == 0, text);
-        SshConnector.ForgetHostPaths();
     }
 
     private static async Task<(TestBroker Broker, FilesRunner Runner)> ArrangeAsync(object files, bool everything = false)
