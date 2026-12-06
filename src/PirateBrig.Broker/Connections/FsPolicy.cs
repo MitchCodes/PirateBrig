@@ -83,13 +83,27 @@ internal static class FsPolicy
         return Rank(best) == 0 ? null : best;
     }
 
-    /// <summary>Why the path is protected, or null. Judged by spelling; the helper judges the real path again.</summary>
-    public static string? Floor(string path, string verb, string helper)
+    /// <summary>The path with a leading "~" replaced by the home folder, which the broker only knows on the login-shell path (it asks the host's own account database).</summary>
+    public static string Expand(string path, string home) =>
+        path == "~" ? home : path.StartsWith("~/", StringComparison.Ordinal) ? home.TrimEnd('/') + "/" + path[2..] : path;
+
+    /// <summary>The protected roots for a verb, as written or, when the home folder is known, with "~" expanded. A change is judged against the read list as well.</summary>
+    public static IReadOnlyList<string> FloorRoots(string verb, string? home) =>
+        (verb == "read" ? ReadFloor : [.. ReadFloor, .. WriteFloor]).Select(r => home is null ? r : Expand(r, home)).Distinct(StringComparer.Ordinal).ToList();
+
+    /// <summary>The owner's file settings with "~" in every entry and never-touch path replaced by the home folder.</summary>
+    public static FilesAccess? ExpandFiles(FilesAccess? files, string home) =>
+        files is null ? null : files with { Entries = files.Entries?.Select(e => e with { Path = Expand(e.Path, home) }).ToList(), Deny = files.Deny?.Select(d => Expand(d, home)).ToList() };
+
+    /// <summary>
+    /// Why the path is protected, or null. By default it is judged by spelling, as the helper's caller does; the login-shell path passes the home folder, so that "~"
+    /// in the floors means the real home, and the floors as the host really resolves them (a link in front of a floor does not hide it).
+    /// </summary>
+    public static string? Floor(string path, string verb, string helper, string? home = null, IReadOnlyList<string>? realRoots = null)
     {
-        var lists = verb == "read" ? ReadFloor : [.. ReadFloor, .. WriteFloor];
-        foreach (var root in lists)
+        foreach (var root in FloorRoots(verb, home).Concat(realRoots ?? []))
             if (Under(path, root)) return "this path holds credentials, keys, start-up files or the system's own settings and is never reached through the broker";
-        if (verb != "read" && Under(path, helper)) return "this is the helper itself and is never changed through the broker";
+        if (verb != "read" && Under(path, home is null ? helper : Expand(helper, home))) return "this is the helper itself and is never changed through the broker";
         if (Under(path, "/etc/ssh"))
         {
             var name = path[(path.LastIndexOf('/') + 1)..];
@@ -112,6 +126,8 @@ internal static class FsPolicy
         "exists" or "not_empty" or "not_file" or "not_dir" => new ToolException(ErrorCodes.PreconditionFailed, "path"),
         "count_mismatch" => new ToolException(ErrorCodes.PreconditionFailed, "expectedCount"),
         "not_text" => new ToolException(ErrorCodes.PreconditionFailed, "path"),
+        // Login-shell path only: the file changed between the moment it was read and the moment the new content was to replace it.
+        "changed" => new ToolException(ErrorCodes.PreconditionFailed, "path"),
         "too_large" => new ToolException(ErrorCodes.PreconditionFailed, "size"),
         "permission" => new ToolException(ErrorCodes.PolicyDenied, "host"),
         // The host could not finish. After a change was sent that may be half done, so it is reported as unknown, never retried.

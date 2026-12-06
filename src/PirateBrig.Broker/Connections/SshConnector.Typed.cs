@@ -100,7 +100,7 @@ public sealed partial class SshConnector
     };
 
     /// <summary>The classes that can be carried out through the login shell, without the helper (ADR 048). A class joins this set when its shell code is in place.</summary>
-    internal static readonly IReadOnlySet<string> ShellReady = new HashSet<string>(StringComparer.Ordinal) { "resources", "systemd", "docker", "kubernetes" };
+    internal static readonly IReadOnlySet<string> ShellReady = new HashSet<string>(StringComparer.Ordinal) { "resources", "systemd", "docker", "kubernetes", "files" };
 
     /// <summary>
     /// How a class of typed operations reaches the host on this connection: <c>helper</c> (strict mode), <c>shell</c> (standard mode, and the owner allowed this class
@@ -449,6 +449,7 @@ public sealed partial class SshConnector
         if (Via(c, call.Class) == "shell")
         {
             if (call.Class == "resources") return ProjectResources(await ReadResourcesThroughShellAsync(c, endpoint, ctx, call.Timeout, ct).ConfigureAwait(false));
+            if (call.Class == "files") return await ExecuteFilesThroughShellAsync(operation, args, c, call, endpoint, ctx, ct).ConfigureAwait(false);
             if (call.Argv is null) throw new ToolException(ErrorCodes.CapabilityUnavailable);
             return call.Project!(await RunShellArgvAsync(c, endpoint, ctx, call.Argv, call.Timeout, call.Mutation, ct).ConfigureAwait(false));
         }

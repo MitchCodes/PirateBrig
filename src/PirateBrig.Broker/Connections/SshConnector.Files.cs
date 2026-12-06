@@ -26,7 +26,7 @@ public sealed partial class SshConnector
     }
 
     /// <summary>The bytes a request carries, from text or base64, bounded. The helper always receives base64, so nothing about the text can change how the request is read.</summary>
-    private static byte[] ContentBytes(string? content, string? encoding)
+    private static byte[] ContentBytes(string? content, string? encoding, int limit)
     {
         Need(content is not null, "content");
         Need(encoding is null or "utf8" or "base64", "encoding");
@@ -41,7 +41,7 @@ public sealed partial class SshConnector
             Need(WellFormed(content!), "content");
             raw = Encoding.UTF8.GetBytes(content!);
         }
-        Need(raw.Length <= FsPolicy.MaxContentBytes, "content");
+        Need(raw.Length <= limit, "content");
         return raw;
     }
 
@@ -53,6 +53,8 @@ public sealed partial class SshConnector
         Need(FsPath.Problem(a.Path, allowRoot: operation == "fs_read") is null, "path");
         var path = a.Path!;
         var timeout = Seconds(c);
+        // Without the helper a file travels inside one command line, so what a request may carry is smaller (ADR 048).
+        var limit = Via(c, "files") == "shell" ? ShellMaxContent : FsPolicy.MaxContentBytes;
         bool Unused(params object?[] values) => values.All(v => v is null);
 
         string helperOp;
@@ -99,7 +101,7 @@ public sealed partial class SshConnector
                 }
                 else
                 {
-                    var raw = a.Content is null && a.Encoding is null ? Array.Empty<byte>() : ContentBytes(a.Content, a.Encoding);
+                    var raw = a.Content is null && a.Encoding is null ? Array.Empty<byte>() : ContentBytes(a.Content, a.Encoding, limit);
                     extra["content"] = Convert.ToBase64String(raw);
                     extra["encoding"] = "base64";
                     summary = $"create the file {path} ({raw.Length} bytes, sha256 {Digest(raw)}, mode {a.Mode ?? "0600"}) on {connection}";
@@ -111,7 +113,7 @@ public sealed partial class SshConnector
             case "fs_write":
             {
                 Need(Unused(a.Action, a.To, a.Mode, a.Old, a.New, a.ExpectedCount, a.Offset, a.Length), "arguments");
-                var raw = ContentBytes(a.Content, a.Encoding);
+                var raw = ContentBytes(a.Content, a.Encoding, limit);
                 helperOp = "fs.write";
                 extra["content"] = Convert.ToBase64String(raw);
                 extra["encoding"] = "base64";
@@ -130,7 +132,7 @@ public sealed partial class SshConnector
                     case "append":
                     {
                         Need(Unused(a.To, a.Mode, a.Old, a.New, a.ExpectedCount), "arguments");
-                        var raw = ContentBytes(a.Content, a.Encoding);
+                        var raw = ContentBytes(a.Content, a.Encoding, limit);
                         Need(raw.Length > 0, "content");
                         extra["content"] = Convert.ToBase64String(raw);
                         extra["encoding"] = "base64";
