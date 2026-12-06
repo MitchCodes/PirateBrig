@@ -130,7 +130,8 @@ public sealed partial class SshConnector(ISshCommandRunner runner) : IConnector,
 
     public sealed record Config(string Address, string Username, string Fingerprint, int Port = 22, string Authentication = "key", string Mode = "standard",
         IReadOnlyList<string>? Allow = null, IReadOnlyList<string>? Deny = null, bool AcknowledgeRisky = false, int TimeoutSeconds = 30, int MaxOutputBytes = 262144, string Helper = DefaultHelper,
-        bool AllowEverything = false, string? Resources = null, SystemdAccess? Systemd = null, DockerAccess? Docker = null, KubernetesAccess? Kubernetes = null, FilesAccess? Files = null, ProgramPaths? Programs = null);
+        bool AllowEverything = false, string? Resources = null, SystemdAccess? Systemd = null, DockerAccess? Docker = null, KubernetesAccess? Kubernetes = null, FilesAccess? Files = null, ProgramPaths? Programs = null,
+        IReadOnlyList<string>? ViaShell = null);
 
     public const string DefaultHelper = "/usr/local/sbin/piratebrig-exec";
     private const int MaxRequestWord = 150_000;
@@ -191,10 +192,22 @@ public sealed partial class SshConnector(ISshCommandRunner runner) : IConnector,
         var kubernetes = SshAccessRules.Kubernetes(c.Kubernetes, errors);
         var files = SshAccessRules.Files(c.Files, errors);
         var programs = SshAccessRules.Programs(c.Programs, errors);
-        if (SshAccessRules.AnyTyped(resources, systemd, docker, kubernetes, files))
+        // How the typed settings reach the host (ADR 048). Strict mode is the reviewed helper behind a forced command, which only a key can be confined to.
+        // Standard mode has no helper: a class has to be switched on for the login shell, one by one, so that choice is always a recorded one.
+        var viaShell = SshAccessRules.ViaShell(c.ViaShell, errors);
+        var set = SshAccessRules.ClassesSet(resources, systemd, docker, kubernetes, files);
+        if (c.Mode == "strict")
         {
-            if (c.Mode != "strict") errors.Add("mode: the typed settings (system resources, systemd, Docker, Kubernetes, files) need strict mode and the helper");
-            if (c.Authentication != "key") errors.Add("authentication: the typed settings need key authentication");
+            if (viaShell is not null) errors.Add("viaShell: only a connection that does not use the helper (mode standard) can use the login shell");
+            if ((c.AllowEverything || set.Count > 0) && c.Authentication != "key") errors.Add("authentication: the helper needs key authentication");
+        }
+        else
+        {
+            foreach (var cls in set.Where(s => viaShell is null || !viaShell.Contains(s)))
+                errors.Add($"{cls}: allow it through the login shell on this connection, or use the reviewed helper (strict mode)");
+            // A class that is listed but has nothing switched on is dropped, unless Allow everything makes every listed class reachable.
+            if (viaShell is not null && !c.AllowEverything) viaShell = viaShell.Where(set.Contains).ToList();
+            if (viaShell is { Count: 0 }) viaShell = null;
         }
         if (c.AllowEverything && !c.AcknowledgeRisky) errors.Add("allowEverything: this gives the agent full control of the host; set acknowledgeRisky to confirm you understand");
         if (errors.Count > 0) throw new ConnectionConfigException(errors);
@@ -211,6 +224,7 @@ public sealed partial class SshConnector(ISshCommandRunner runner) : IConnector,
         if (kubernetes is not null) result["kubernetes"] = kubernetes;
         if (files is not null) result["files"] = files;
         if (programs is not null) result["programs"] = programs;
+        if (viaShell is not null) result["viaShell"] = viaShell;
         return JsonSerializer.SerializeToElement(result, StrictJson.Output);
     }
 

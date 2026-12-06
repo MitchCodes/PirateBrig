@@ -61,14 +61,30 @@ public class SshAccessTests
     }
 
     [Fact]
-    public void Any_typed_setting_needs_strict_mode_and_a_key_but_a_connection_with_none_does_not()
+    public void The_helper_needs_a_key_and_the_login_shell_needs_each_class_to_be_allowed_by_name()
     {
-        Assert.Contains(Errors(Strict("\"resources\":\"allow\"", mode: "standard")), e => e.StartsWith("mode:", StringComparison.Ordinal));
+        // Strict mode is the helper, which is confined by a key: a password cannot use it, and "allow everything" counts as a typed setting.
         Assert.Contains(Errors(Strict("\"systemd\":{\"read\":\"review\"}", auth: "password")), e => e.StartsWith("authentication:", StringComparison.Ordinal));
-        Assert.Contains(Errors(Strict("\"files\":{\"general\":{\"read\":\"allow\"}}", mode: "standard")), e => e.StartsWith("mode:", StringComparison.Ordinal));
         Assert.Contains(Errors(Strict("\"files\":{\"entries\":[{\"path\":\"~/a\",\"read\":\"allow\"}]}", auth: "password")), e => e.StartsWith("authentication:", StringComparison.Ordinal));
+        Assert.Contains(Errors(Strict("\"allowEverything\":true", auth: "password", ack: true)), e => e.StartsWith("authentication:", StringComparison.Ordinal));
+        // The login shell has no helper, so strict mode may not name it.
+        Assert.Contains(Errors(Strict("\"viaShell\":[\"docker\"],\"docker\":{\"read\":\"allow\"}")), e => e.StartsWith("viaShell:", StringComparison.Ordinal));
+        // Standard mode: every class that is switched on has to be allowed through the login shell, by name.
+        Assert.Contains(Errors(Strict("\"resources\":\"allow\"", mode: "standard")), e => e.StartsWith("resources:", StringComparison.Ordinal));
+        Assert.Contains(Errors(Strict("\"files\":{\"general\":{\"read\":\"allow\"}},\"viaShell\":[\"docker\"]", mode: "standard", auth: "password")), e => e.StartsWith("files:", StringComparison.Ordinal));
+        var ok = Connector.NormalizeConfig(Strict("\"viaShell\":[\"systemd\",\"docker\"],\"docker\":{\"read\":\"allow\"},\"systemd\":{\"update\":\"review\"}", mode: "standard", auth: "password")).GetRawText();
+        Assert.Contains("\"viaShell\":[\"systemd\",\"docker\"]", ok);
+        // A listed class with nothing switched on says nothing, so the stored document is as small as it can be.
+        Assert.DoesNotContain("viaShell", Connector.NormalizeConfig(Strict("\"viaShell\":[\"docker\"]", mode: "standard", auth: "password")).GetRawText());
+        // With Allow everything the listed classes stay: they are what it reaches.
+        Assert.Contains("\"viaShell\":[\"files\"]", Connector.NormalizeConfig(Strict("\"allowEverything\":true,\"viaShell\":[\"files\"]", mode: "standard", auth: "password", ack: true)).GetRawText());
+        // Unknown and repeated names are refused.
+        Assert.Contains(Errors(Strict("\"viaShell\":[\"sudo\"]", mode: "standard")), e => e.StartsWith("viaShell:", StringComparison.Ordinal));
+        Assert.Contains(Errors(Strict("\"viaShell\":[\"docker\",\"docker\"]", mode: "standard")), e => e.StartsWith("viaShell:", StringComparison.Ordinal));
+        // A connection with no typed settings is accepted in either mode, with either sign-in.
         Connector.NormalizeConfig(Strict(mode: "standard", auth: "password"));
         Connector.NormalizeConfig(Strict("\"systemd\":{\"read\":\"off\"}", mode: "standard", auth: "password"));
+        Connector.NormalizeConfig(Strict(auth: "password"));
     }
 
     [Theory]

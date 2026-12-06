@@ -470,7 +470,7 @@ public sealed class ConnectionsModule
     private bool SshTypedOperationCovered(Grant g) =>
         Registry.Find("ssh")?.Operations.Any(o => o.Name != "exec" && g.Covers(o.Name)) == true;
 
-    private sealed record TypedRow(string Operation, string Class, string Setting, bool Allow, bool ReadOnly);
+    private sealed record TypedRow(string Operation, string Class, string Setting, string Via, bool Allow, bool ReadOnly);
 
     /// <summary>
     /// The typed operations the owner has switched on for a connection and this agent may use. An operation the agent holds no permission for, or has
@@ -484,11 +484,11 @@ public sealed class ConnectionsModule
         try { config = Connections.LoadConfig(connection.Id); }
         catch (Exception e) when (e is CryptographicException or ToolException) { return rows; }
         var mine = Grants.Active(principalId, connection.Id);
-        foreach (var (operation, cls, setting) in ssh.Settings(config))
+        foreach (var (operation, cls, setting, via) in ssh.Settings(config))
         {
             var covering = mine.Where(g => g.Covers(operation)).ToList();
             if (covering.Count == 0 || covering.Any(g => g.Mode == "deny")) continue;
-            rows.Add(new TypedRow(operation, cls, setting, covering.Any(g => g.Mode == "allow"), ssh.Operations.First(o => o.Name == operation).ReadOnly));
+            rows.Add(new TypedRow(operation, cls, setting, via, covering.Any(g => g.Mode == "allow"), ssh.Operations.First(o => o.Name == operation).ReadOnly));
         }
         return rows;
     }
@@ -512,7 +512,7 @@ public sealed class ConnectionsModule
             limits = ssh.Limits(Connections.LoadConfig(f.Connection.Id)),
             operations = f.Rows.Select(r => new
             {
-                operation = r.Operation, tool = ConnectorRegistry.ToolName("ssh", r.Operation), @class = r.Class, setting = r.Setting,
+                operation = r.Operation, tool = ConnectorRegistry.ToolName("ssh", r.Operation), @class = r.Class, setting = r.Setting, via = r.Via == "shell" ? "login_shell" : "helper",
                 yourPermission = r.Allow ? "allow" : "ask",
                 // The same arithmetic the broker applies: a review setting always asks; otherwise your own permission decides.
                 effective = r.Setting == AccessMode.Review ? "needs_approval" : r.Allow ? "runs_at_once" : "needs_approval",

@@ -99,19 +99,29 @@ public sealed partial class SshConnector
         _ => null,
     };
 
+    /// <summary>The classes that can be carried out through the login shell, without the helper (ADR 048). A class joins this set when its shell code is in place.</summary>
+    internal static readonly IReadOnlySet<string> ShellReady = new HashSet<string>(StringComparer.Ordinal);
+
+    /// <summary>
+    /// How a class of typed operations reaches the host on this connection: <c>helper</c> (strict mode), <c>shell</c> (standard mode, and the owner allowed this class
+    /// through the login shell) or <c>none</c>. This is the one place that decides, so a class is never offered over a path it cannot take.
+    /// </summary>
+    internal static string Via(Config c, string cls) =>
+        c.Mode == "strict" ? "helper" : c.ViaShell is { } v && v.Contains(cls, StringComparer.Ordinal) && ShellReady.Contains(cls) ? "shell" : "none";
+
     private static bool TypedOffered(string operation, Config c) =>
-        c.Mode == "strict" && TypedOperations.Any(o => o.Name == operation) && (c.AllowEverything || ModeFor(operation, c) is not null);
+        TypedOperations.Any(o => o.Name == operation) && Via(c, ClassOf(operation)) != "none" && (c.AllowEverything || ModeFor(operation, c) is not null);
 
     private static bool AnyTypedConfigured(Config c) =>
         c.AllowEverything || SshAccessRules.AnyTyped(c.Resources, c.Systemd, c.Docker, c.Kubernetes, c.Files);
 
     /// <summary>One line per operation the agent is offered on this connection: what class it belongs to and how the owner set that class.</summary>
-    public IReadOnlyList<(string Operation, string Class, string Setting)> Settings(JsonElement config)
+    public IReadOnlyList<(string Operation, string Class, string Setting, string Via)> Settings(JsonElement config)
     {
         var c = Read(config);
-        var rows = new List<(string, string, string)>();
+        var rows = new List<(string, string, string, string)>();
         foreach (var op in TypedOperations)
-            if (TypedOffered(op.Name, c)) rows.Add((op.Name, ClassOf(op.Name), c.AllowEverything ? "everything" : ModeFor(op.Name, c) ?? AccessMode.Off));
+            if (TypedOffered(op.Name, c)) rows.Add((op.Name, ClassOf(op.Name), c.AllowEverything ? "everything" : ModeFor(op.Name, c) ?? AccessMode.Off, Via(c, ClassOf(op.Name))));
         return rows;
     }
 
@@ -403,9 +413,10 @@ public sealed partial class SshConnector
         var c = Read(ctx.Config);
         var call = Plan(operation, args, c, ctx.Connection.Name);
         var runs = call.Argv is null ? "" : "  [" + (call.Argv.Privileged ? "as root through sudo: " : "") + Printable(SshCommandRules.Render(call.Argv.Display), 300) + "]";
-        var summary = Printable(call.Summary, 300) + runs + "  (strict)";
-        // The typed operations are carried out by the helper on the host, which only strict mode has.
-        if (c.Mode != "strict") return RuleCheck.Blocked(summary, "typed operations need strict mode and the helper");
+        var via = Via(c, call.Class);
+        var summary = Printable(call.Summary, 300) + runs + (via == "shell" ? "  (login shell)" : "  (strict)");
+        // A class is carried out by the helper (strict mode) or, when the owner allowed it, through the login shell. Otherwise it is not available at all.
+        if (via == "none") return RuleCheck.Blocked(summary, c.Mode == "strict" ? "this kind of request is not available on this connection" : "the owner has not allowed this kind of request through the login shell, and there is no helper on this connection");
         if (call.Floor is not null) return RuleCheck.Blocked(summary, call.Floor);
         // The owner's blocked-command patterns also cover what a typed request would run, and nothing overrides them.
         if (call.Argv is not null)

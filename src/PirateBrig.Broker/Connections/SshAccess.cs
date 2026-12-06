@@ -180,6 +180,34 @@ internal static class SshAccessRules
         || k is { } && (k.Read is not null || k.Update is not null || k.Write is not null || k.Delete is not null)
         || f is { } && (f.General is not null || f.Entries is { Count: > 0 });
 
+    /// <summary>The classes of typed settings that name an operation of the connection, by the names <c>ssh_permissions</c> uses.</summary>
+    public static readonly IReadOnlyList<string> Classes = ["resources", "systemd", "docker", "kubernetes", "files"];
+
+    /// <summary>The classes that have something switched on. A class with only a limit (a list of containers, never-touch paths) has nothing on.</summary>
+    public static HashSet<string> ClassesSet(string? resources, SystemdAccess? s, DockerAccess? d, KubernetesAccess? k, FilesAccess? f)
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        if (resources is not null) set.Add("resources");
+        if (AnyTyped(null, s, null, null, null)) set.Add("systemd");
+        if (AnyTyped(null, null, d, null, null)) set.Add("docker");
+        if (AnyTyped(null, null, null, k, null)) set.Add("kubernetes");
+        if (AnyTyped(null, null, null, null, f)) set.Add("files");
+        return set;
+    }
+
+    /// <summary>The classes the owner has allowed through the login shell: known names only, each once, in one fixed order. Null when there are none.</summary>
+    public static List<string>? ViaShell(IReadOnlyList<string>? listed, List<string> errors)
+    {
+        if (listed is null or { Count: 0 }) return null;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var name in listed)
+        {
+            if (!Classes.Contains(name, StringComparer.Ordinal)) { errors.Add("viaShell: resources, systemd, docker, kubernetes or files"); continue; }
+            if (!seen.Add(name)) errors.Add($"viaShell: {name} is listed twice");
+        }
+        return Classes.Where(seen.Contains).ToList();
+    }
+
     public static string Program_(ProgramPaths? p, string which) => which switch
     {
         "systemctl" => p?.Systemctl ?? DefaultSystemctl,
