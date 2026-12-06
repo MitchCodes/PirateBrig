@@ -80,6 +80,18 @@ public class SshTypedHintTests
         Assert.Contains("typedTools", rules.GetProperty("howRulesWork").GetString());
     }
 
+    [Fact]
+    public async Task The_connection_list_says_what_to_do_when_a_tool_it_names_is_missing_from_the_clients_own_list()
+    {
+        await using var b = await ArrangeAsync(Config(new { read = "allow" }));
+        var data = (await b.CallAsync("connections_list", "{}")).Result!.Value.GetProperty("data");
+        var note = data.GetProperty("ifAToolIsMissing").GetString()!;
+        Assert.Contains("reload or restart", note);
+        Assert.Contains("ssh_exec", note);
+        // The tools it names are the ones the broker offers.
+        Assert.Contains("ssh_docker_read", data.GetProperty("connections").EnumerateArray().Single().GetProperty("operations").EnumerateArray().Select(o => o.GetProperty("tool").GetString()));
+    }
+
     [Theory]
     [InlineData("""{"argv":["docker","ps","-a"]}""", "docker_read", "list_containers")]
     [InlineData("""{"argv":["sudo","-n","/usr/bin/docker","container","ls"]}""", "docker_read", "list_containers")]

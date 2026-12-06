@@ -465,7 +465,12 @@ public sealed class ConnectionsModule
                 rules,
             });
         }
-        return Task.FromResult<object>(new { connections = list });
+        return Task.FromResult<object>(new
+        {
+            connections = list,
+            // A client that connected before the owner changed what is allowed keeps the tool list it fetched then; this answer is always current.
+            ifAToolIsMissing = "Every tool named in operations is a tool you hold. If one is not in your own tool list, or your tool loader says it is unknown, your client is using an older list from before the owner changed what is allowed: tell the owner to reload or restart your MCP connection to this server, and do not take it that the tool does not exist. A command sent through ssh_exec is not a substitute for a typed tool that is missing from your list; it usually waits for a person.",
+        });
     }
 
     private sealed record SshRulesArgs(string? Connection = null);

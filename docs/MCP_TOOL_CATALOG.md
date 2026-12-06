@@ -346,7 +346,7 @@ Publish accurate tool descriptions and JSON Schemas. Read-only/idempotent/destru
 
 ## SSH connection tools (ADR 029, 042, 043 to 047)
 
-These come from connections, not from the resource model above, and appear only for an agent with a grant on an SSH connection. Every one takes a `connection` name, as listed by `connections_list`.
+These come from connections, not from the resource model above, and appear only for an agent with a grant on an SSH connection. Every one takes a `connection` name, as listed by `connections_list`. A client fetches the tool list when it connects and the gateway cannot push changes (it keeps no session), so an agent connected before the owner switched a class on keeps its old list. `connections_list` is computed on every call and carries `ifAToolIsMissing`, which tells such an agent to ask the owner to reload or restart its MCP connection rather than fall back to `ssh_exec`.
 
 | Tool | Kind | What it does |
 |---|---|---|
