@@ -269,11 +269,15 @@ export type GatewayTest = {
   ok: boolean; reachable?: boolean; hostKey?: string; authenticated?: boolean | null; quoting?: string; reason?: string | null; detail?: string;
   /** Strict SSH: whether the helper on the host is the reviewed one, and whether the typed operations can run. */
   helper?: string | null; helperReviewed?: "matches" | "differs" | "older" | "unknown"; helperDigest?: string | null; expectedHelperDigest?: string; expectedHelperVersion?: string; typedOperations?: "ready" | "not_ready" | null;
+  /** A connection whose typed actions go through the account's login shell: whether the marker framing works, whether the start-up files print anything, and which programs the host lacks. */
+  framing?: "ok" | "failed"; shellNoise?: boolean | null; shellTools?: { missing: string[] } | null;
 };
 export type PublicKey = { algorithm: string; authorizedKey: string; fingerprint: string };
 export type SshSetupInfo = {
   connection: { id: string; name: string; revision: number }; account: string;
-  helper: { path: string; version: string; sha256: string; bytes: number };
+  /** "helper" (the reviewed helper behind a forced command) or "login_shell" (fixed commands through the account's login shell, no helper). */
+  transport?: "helper" | "login_shell";
+  helper?: { path: string; version: string; sha256: string; bytes: number } | null;
   publicKey?: PublicKey; sudoers: { needed: boolean; commands: string[]; file: string }; sshdDropIn: string; keyFile: string; kubernetesRbac?: string; instructions: string;
 };
 
@@ -301,12 +305,12 @@ export const DEFAULT_HELPER = "/usr/local/sbin/piratebrig-exec";
 export const EMPTY_SSH: SshForm = { address: "", port: "22", username: "", fingerprint: "", authentication: "key", allow: "", deny: "", acknowledgeRisky: false, fetched: "", confirmed: false, mode: "standard", helper: DEFAULT_HELPER, access: EMPTY_ACCESS, keySource: "generate" };
 export const needsHostKeyConfirmation = (f: SshForm) => !!f.fetched && f.fetched === f.fingerprint.trim() && !f.confirmed;
 const lines = (text: string) => text.split("\n").map(l => l.trim()).filter(Boolean);
-/** "mode" and "helper" are sent only for strict mode, so a standard connection's document is unchanged. */
+/** "mode" and "helper" are sent only for strict mode, so a standard connection's document is unchanged. The login shell is never combined with the helper, so a strict connection sends no "viaShell". */
 export const sshConfig = (f: SshForm) => ({
   address: f.address.trim(), port: Number(f.port) || 22, username: f.username.trim(), fingerprint: f.fingerprint.trim(), authentication: f.authentication,
   allow: lines(f.allow), deny: lines(f.deny), acknowledgeRisky: f.acknowledgeRisky || f.access.allowEverything,
   ...(f.mode === "strict" ? { mode: "strict", helper: f.helper.trim() || DEFAULT_HELPER } : {}),
-  ...accessConfig(f.access),
+  ...accessConfig(f.mode === "strict" ? { ...f.access, viaShell: [] } : f.access),
 });
 export const sshFormFrom = (c: any): SshForm => ({
   address: c.address ?? "", port: String(c.port ?? 22), username: c.username ?? "", fingerprint: c.fingerprint ?? "", authentication: c.authentication === "password" ? "password" : "key",

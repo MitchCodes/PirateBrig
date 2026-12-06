@@ -214,7 +214,16 @@ ol.steps { margin:8px 0 12px 20px; padding:0; display:flex; flex-direction:colum
 .subcard.is-overridden { border-style:dashed; }
 .mono, input.mono { font-family:var(--mono); font-size:13px; }
 .access-row { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:10px 0; border-top:1px solid var(--line); flex-wrap:wrap; }
-.subcard-head + .access-row { border-top:0; }
+.subcard-head + .access-row, .subcard-body > .access-row:first-child { border-top:0; }
+.subcard-head .head-actions { display:inline-flex; align-items:center; gap:8px; flex-wrap:wrap; margin-left:auto; }
+.subcard-head h3 .fold { font:inherit; font-weight:inherit; color:inherit; background:none; border:0; padding:2px 4px 2px 0; display:inline-flex; align-items:center; gap:6px; cursor:pointer; }
+.subcard-head h3 .fold:focus-visible { outline:2px solid var(--accent, currentColor); outline-offset:2px; border-radius:4px; }
+.subcard-head h3 .fold .icon { transition:transform .12s ease; }
+.subcard-head h3 .fold[aria-expanded="true"] .icon { transform:rotate(90deg); }
+.subcard.folded { padding-bottom:6px; }
+.subcard.folded .subcard-head { margin-bottom:0; }
+.subcard-body[hidden] { display:none; }
+.transport .check { align-items:flex-start; }
 .access-text { display:flex; flex-direction:column; min-width:0; flex:1 1 260px; }
 .access-text small { color:var(--muted); font-size:12.5px; }
 .tri { display:inline-flex; border:1px solid var(--line-strong); border-radius:var(--radius-sm); overflow:hidden; flex:none; }

@@ -1,5 +1,5 @@
 // Shared building blocks: icons, layout pieces, form fields, feedback, and the small hooks the pages use.
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { describe, get, type ApiResult } from "./api";
 
 // ---------- icons (inline, stroke follows text colour) ----------
@@ -316,6 +316,16 @@ export function ListEditor(props: { label: string; values: string[]; onChange: (
       <div><button type="button" className="btn secondary small" disabled={props.disabled || (props.max !== undefined && values.length >= props.max)} onClick={() => onChange([...values, ""])}><Icon name="plus" size={14} /> {props.addLabel ?? "Add"}</button></div>
     </div>
   );
+}
+
+/**
+ * Whether a section is open, for sections that fold. The first value is decided once, when the section appears (a section with something
+ * switched on starts open, one with nothing starts closed); after that only the person decides, so editing a row to Off never closes it.
+ */
+export function useSectionOpen(initial: boolean): { open: boolean; toggle: () => void; bodyId: string } {
+  const [open, setOpen] = useState(initial);
+  const bodyId = useId();
+  return { open, toggle: () => setOpen(o => !o), bodyId };
 }
 
 /** Text that can be folded away: for long instructions, lists of protected paths and advanced settings. A native details element, so it works without scripts. */

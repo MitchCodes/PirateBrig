@@ -122,7 +122,7 @@ function Shell() {
   let content: ReactNode;
   if (oauth) content = <OAuthCallbackPage params={oauth} go={go} done={() => setOauth(null)} />;
   else if (page === "connections" && route[1] === "new") content = <NewGatewayConnectionPage go={go} />;
-  else if (page === "connections" && route[1]) content = <GatewayConnectionPage key={route[1]} id={decodeURIComponent(route[1])} go={go} />;
+  else if (page === "connections" && route[1]) content = <GatewayConnectionPage key={route[1]} id={decodeURIComponent(route[1])} go={go} startTab={route[2] === "host-setup" ? "Host setup" : undefined} />;
   else if (page === "connections") content = <GatewayConnectionsPage go={go} />;
   else if (page === "hosts" && route[1] === "new") content = <NewConnectionPage go={go} status={status} />;
   else if (page === "hosts" && route[1]) content = <ConnectionPage key={route[1]} id={decodeURIComponent(route[1])} go={go} />;

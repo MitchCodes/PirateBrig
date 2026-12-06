@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { GatewayConnectionPage, NewGatewayConnectionPage } from "./App";
 import { OAuthCallbackPage } from "./pages/gateway";
@@ -143,12 +143,14 @@ describe("a connection set up with a form", () => {
     await waitFor(() => expect(document.body.innerHTML).not.toContain("new_synthetic"));
   });
 
-  it("offers strict mode for SSH and asks for the helper path only then", async () => {
+  it("offers the reviewed helper for SSH, as a choice, and asks for the helper path only then", async () => {
     mockApi(base);
     page(<NewGatewayConnectionPage go={vi.fn()} />);
     fireEvent.click(await screen.findByRole("button", { name: /^SSH/ }));
     expect(screen.queryByLabelText("Helper path on the host")).toBeNull();
-    fireEvent.change(screen.getByLabelText("Mode"), { target: { value: "strict" } });
+    const group = screen.getByRole("radiogroup", { name: "How will PirateBrig reach this host?" });
+    expect(within(group).getByRole("radio", { name: /Login shell/ })).toHaveProperty("checked", true);
+    fireEvent.click(within(group).getByRole("radio", { name: /Reviewed helper \(recommended\)/ }));
     expect((screen.getByLabelText("Helper path on the host") as HTMLInputElement).value).toBe("/usr/local/sbin/piratebrig-exec");
     expect(screen.getByText(/A host without the helper refuses every command/)).toBeTruthy();
   });

@@ -150,7 +150,9 @@ export function NewGatewayConnectionPage({ go }: { go: Go }) {
     setD(withoutSecrets);
     const generateKey = info.type === "ssh" && d.ssh.authentication === "key" && d.ssh.keySource === "generate";
     const r = await act.run("Create connection", () => post("/gateway/connections", { id, type: info.type, name: name.trim() || id, config, ...(generateKey ? { generateKey: true } : { secret }) }));
-    if (r.ok) go("connections/" + id);
+    // A host that is reached through the helper or the login shell has to be set up before it works: go to the steps, not to the overview.
+    const needsHost = info.type === "ssh" && (d.ssh.mode === "strict" || d.ssh.access.viaShell.length > 0);
+    if (r.ok) go("connections/" + id + (needsHost ? "/host-setup" : ""));
   }
 
   if (!info) {
@@ -200,10 +202,10 @@ const TABS = ["Overview", "Permissions", "Settings", "Rule tester"] as const;
 const SSH_TABS = ["Overview", "Permissions", "Settings", "Host setup", "Rule tester"] as const;
 type TabName = (typeof SSH_TABS)[number];
 
-export function GatewayConnectionPage({ id, go }: { id: string; go: Go }) {
+export function GatewayConnectionPage({ id, go, startTab }: { id: string; go: Go; startTab?: TabName }) {
   const act = useAction();
   const connectors = useConnectors();
-  const [tab, setTab] = useState<TabName>("Overview");
+  const [tab, setTab] = useState<TabName>(startTab ?? "Overview");
   const [data, setData] = useState<{ connection: GatewayConnection; config: any } | null>(null);
   const [missing, setMissing] = useState(false);
   const [result, setResult] = useState<GatewayTest | null>(null);
@@ -238,12 +240,14 @@ export function GatewayConnectionPage({ id, go }: { id: string; go: Go }) {
                 {result.hostKey && <li className={result.hostKey === "verified" ? "done" : result.hostKey === "failed" ? "failed" : ""}><Icon name="check" size={16} /> <strong>Host key</strong> <span>{result.hostKey}</span></li>}
                 {result.quoting && <li className={result.quoting === "exact" ? "done" : "failed"}><Icon name="check" size={16} /> <strong>Quoting</strong> <span>{result.quoting === "exact" ? "the login shell returns every test word unchanged" : result.quoting}</span></li>}
                 {result.helperReviewed && <li className={result.helperReviewed === "matches" ? "done" : "failed"}><Icon name="check" size={16} /> <strong>Helper</strong> <span>{result.helperReviewed === "matches" ? "the reviewed helper" : result.helperReviewed === "older" ? "an older helper than this broker expects" : result.helperReviewed === "differs" ? "not the reviewed helper" : "not confirmed"}</span></li>}
+                {result.framing && <li className={result.framing === "ok" ? "done" : "failed"}><Icon name="check" size={16} /> <strong>Command frame</strong> <span>{result.framing === "ok" ? "answers come back in the expected frame" : "the answer could not be read back"}</span></li>}
+                {result.shellTools && result.shellTools.missing.length > 0 && <li className="failed"><Icon name="alert" size={16} /> <strong>Programs</strong> <span>not found on the host: {result.shellTools.missing.join(", ")}</span></li>}
                 {result.typedOperations && <li className={result.typedOperations === "ready" ? "done" : "failed"}><Icon name="check" size={16} /> <strong>Typed actions</strong> <span>{result.typedOperations === "ready" ? "ready" : "not ready: " + (result.reason ?? "the helper has to match first")}</span></li>}
               </ul>
             )}
           </Card>
-          {c.type === "ssh" && data.config?.mode === "strict" && (!result || result.helperReviewed !== "matches") && (
-            <Callout tone="info" title="Set up the host">The host needs the reviewed helper, an account for it and the public key. Your own AI agent can do that from the steps on the Host setup tab. <div className="row"><button className="btn secondary" onClick={() => setTab("Host setup")}>Open Host setup</button></div></Callout>
+          {c.type === "ssh" && (data.config?.mode === "strict" ? (!result || result.helperReviewed !== "matches") : (data.config?.viaShell?.length ?? 0) > 0 && (!result || result.typedOperations !== "ready")) && (
+            <Callout tone="info" title="Set up the host">{data.config?.mode === "strict" ? "The host needs the reviewed helper, an account for it and the public key." : "The host needs an account for PirateBrig and, for what you allowed, a few sudo lines."} Your own AI agent can do that from the steps on the Host setup tab. <div className="row"><button className="btn secondary" onClick={() => setTab("Host setup")}>Open Host setup</button></div></Callout>
           )}
           {info?.oauth && <GoogleSignIn connection={c} info={info} />}
           <Card title="Facts">

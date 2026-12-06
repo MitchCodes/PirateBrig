@@ -13,8 +13,14 @@ export type Verb = (typeof VERB_NAMES)[number];
 export type FileEntry = { path: string } & Verbs;
 export type Programs = { systemctl: string; journalctl: string; docker: string; kubectl: string; sudo: string };
 
+/** The classes of typed action, in the order the broker keeps them. */
+export const SHELL_CLASSES = ["resources", "systemd", "docker", "kubernetes", "files"] as const;
+export type ShellClass = (typeof SHELL_CLASSES)[number];
+
 export type SshAccess = {
   allowEverything: boolean;
+  /** The classes the owner allowed through the account's login shell instead of the reviewed helper (ADR 048). Only a Standard connection has any. */
+  viaShell: ShellClass[];
   resources: Mode;
   systemd: { read: Mode; update: Mode; write: Mode };
   docker: ScopedFour;
@@ -26,7 +32,7 @@ export type SshAccess = {
 export const OFF_FOUR: Four = { read: "off", update: "off", write: "off", delete: "off" };
 export const OFF_VERBS: Verbs = { read: "off", create: "off", write: "off", modify: "off", delete: "off" };
 export const EMPTY_ACCESS: SshAccess = {
-  allowEverything: false, resources: "off",
+  allowEverything: false, viaShell: [], resources: "off",
   systemd: { read: "off", update: "off", write: "off" },
   docker: { ...OFF_FOUR, only: false, names: [] },
   kubernetes: { ...OFF_FOUR, only: false, names: [] },
@@ -34,6 +40,7 @@ export const EMPTY_ACCESS: SshAccess = {
   programs: { systemctl: "", journalctl: "", docker: "", kubectl: "", sudo: "" },
 };
 
+export const CLASS_TITLES: Record<ShellClass, string> = { resources: "System resources", systemd: "systemd", docker: "Docker", kubernetes: "Kubernetes", files: "Files" };
 export const LIMITS = { containers: 100, namespaces: 50, entries: 50, deny: 50, denyCharacters: 8192 } as const;
 
 // ---------- the same spellings the broker accepts ----------
@@ -84,11 +91,43 @@ export const programProblem = (path: string): string | null =>
 const anyOn = (m: Record<string, unknown>, keys: readonly string[]) => keys.some(k => m[k] !== "off");
 export const verbsOn = (v: Verbs) => anyOn(v, VERB_NAMES);
 
-/** True when any typed setting is on, which needs Strict mode and a key. */
-export function typedOn(a: SshAccess): boolean {
-  return a.resources !== "off" || anyOn(a.systemd, ["read", "update", "write"]) || anyOn(a.docker, ["read", "update", "write", "delete"]) || anyOn(a.kubernetes, ["read", "update", "write", "delete"])
-    || verbsOn(a.files.general) || a.files.entries.some(e => verbsOn(e) || e.path.trim() !== "");
+/** Whether anything in one class is switched on (a path with no verbs still counts: it is a setting the owner made). */
+export function classOn(a: SshAccess, cls: ShellClass): boolean {
+  switch (cls) {
+    case "resources": return a.resources !== "off";
+    case "systemd": return anyOn(a.systemd, ["read", "update", "write"]);
+    case "docker": return anyOn(a.docker, ["read", "update", "write", "delete"]);
+    case "kubernetes": return anyOn(a.kubernetes, ["read", "update", "write", "delete"]);
+    case "files": return verbsOn(a.files.general) || a.files.entries.some(e => verbsOn(e) || e.path.trim() !== "");
+  }
 }
+
+/** True when any typed setting is on. Through the helper that needs a key; through the login shell each class has to be allowed there. */
+export const typedOn = (a: SshAccess): boolean => SHELL_CLASSES.some(c => classOn(a, c));
+
+/** Whether a section has anything set in it, which is what decides if it starts open: a setting, a list, or the login-shell choice. */
+export function classTouched(a: SshAccess, cls: ShellClass): boolean {
+  if (a.viaShell.includes(cls) || classOn(a, cls)) return true;
+  if (cls === "docker") return a.docker.only || a.docker.names.length > 0;
+  if (cls === "kubernetes") return a.kubernetes.only || a.kubernetes.names.length > 0;
+  if (cls === "files") return a.files.deny.length > 0;
+  return false;
+}
+
+/** The same class with every setting off and its lists emptied: what a section becomes when the login shell is no longer allowed for it. */
+export function withoutClass(a: SshAccess, cls: ShellClass): SshAccess {
+  const viaShell = a.viaShell.filter(c => c !== cls);
+  switch (cls) {
+    case "resources": return { ...a, viaShell, resources: "off" };
+    case "systemd": return { ...a, viaShell, systemd: { ...EMPTY_ACCESS.systemd } };
+    case "docker": return { ...a, viaShell, docker: { ...EMPTY_ACCESS.docker, names: [] } };
+    case "kubernetes": return { ...a, viaShell, kubernetes: { ...EMPTY_ACCESS.kubernetes, names: [] } };
+    case "files": return { ...a, viaShell, files: { general: { ...OFF_VERBS }, entries: [], deny: [] } };
+  }
+}
+
+/** Allow or stop allowing one class through the login shell. */
+export const allowViaShell = (a: SshAccess, cls: ShellClass): SshAccess => ({ ...a, viaShell: SHELL_CLASSES.filter(c => c === cls || a.viaShell.includes(c)) });
 
 /** Everything that is switched on, in words, for the summary under the card titles. */
 export function summaryOf(m: Record<string, unknown>, keys: readonly string[]): string {
@@ -108,6 +147,7 @@ export function accessFrom(c: any): SshAccess {
   const verbs = (o: Record<string, unknown>): Verbs => ({ read: modeOf(o.read), create: modeOf(o.create), write: modeOf(o.write), modify: modeOf(o.modify), delete: modeOf(o.delete) });
   return {
     allowEverything: c?.allowEverything === true,
+    viaShell: SHELL_CLASSES.filter(k2 => strings(c?.viaShell).includes(k2)),
     resources: modeOf(c?.resources),
     systemd: { read: modeOf(s.read), update: modeOf(s.update), write: modeOf(s.write) },
     docker: { read: modeOf(d.read), update: modeOf(d.update), write: modeOf(d.write), delete: modeOf(d.delete), only: d.onlyContainers === true, names: strings(d.containers) },
@@ -132,6 +172,8 @@ const clean = (names: string[]) => names.map(n => n.trim()).filter(Boolean);
 export function accessConfig(a: SshAccess): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   if (a.allowEverything) out.allowEverything = true;
+  const via = SHELL_CLASSES.filter(c => a.viaShell.includes(c));
+  if (via.length) out.viaShell = via;
   if (a.resources !== "off") out.resources = a.resources;
   const systemd = nonEmpty(onlyOn(a.systemd));
   if (systemd) out.systemd = systemd;
@@ -165,8 +207,12 @@ export function accessConfig(a: SshAccess): Record<string, unknown> {
 /** Everything that stops a save, in words. The fields show their own messages; this is the list behind the button. */
 export function accessProblems(a: SshAccess, ctx: { mode: string; authentication: string }): string[] {
   const out: string[] = [];
-  if (typedOn(a) && ctx.mode !== "strict") out.push("The settings under \"What the broker may look at and change\" need Strict mode.");
-  if (typedOn(a) && ctx.authentication !== "key") out.push("The settings under \"What the broker may look at and change\" need key sign-in, not a password.");
+  if (ctx.mode === "strict") {
+    if ((typedOn(a) || a.allowEverything) && ctx.authentication !== "key") out.push("The reviewed helper is reached only over a key, so these settings need key sign-in, not a password.");
+    if (a.viaShell.length) out.push("The login shell is not used with the reviewed helper: turn off the sections allowed through it.");
+  } else {
+    for (const c of SHELL_CLASSES) if (classOn(a, c) && !a.viaShell.includes(c)) out.push(`${CLASS_TITLES[c]}: allow it through ${ctx.authentication === "password" ? "the password" : "the login shell"}, or use the reviewed helper.`);
+  }
   const names = (list: string[], bad: (s: string) => string | null, what: string, max: number) => {
     const set = clean(list);
     if (set.some(n => bad(n))) out.push(`${what}: one of the names is not valid.`);

@@ -100,6 +100,18 @@ async function openNewSsh() {
   fireEvent.change(screen.getByLabelText("Host key fingerprint"), { target: { value: fingerprint } });
 }
 const sentOf = (calls: { key: string; body: any }[]) => calls.find(c => c.key === "POST /gateway/connections")!.body;
+/** Opens a folded section by its title; one that is already open is left as it is. */
+const unfold = (title: string) => {
+  const button = screen.getByRole("button", { name: title });
+  if (button.getAttribute("aria-expanded") === "false") fireEvent.click(button);
+};
+const useHelper = () => fireEvent.click(screen.getByRole("radio", { name: /Reviewed helper \(recommended\)/ }));
+const allowThrough = async (title: string, typed?: string) => {
+  fireEvent.click(screen.getByRole("button", { name: new RegExp(`^Allow through (the login shell|password) \\(${title}\\)$`) }));
+  const dialog = screen.getByRole("dialog", { name: `Allow ${title} without the helper?` });
+  if (typed) fireEvent.change(within(dialog).getByLabelText("Confirmation"), { target: { value: typed } });
+  fireEvent.click(within(dialog).getByRole("button", { name: /^Allow through/ }));
+};
 
 describe("a new SSH connection", () => {
   it("lets PirateBrig make the key by default: no private key is asked for or sent, and the request says so", async () => {
@@ -121,21 +133,67 @@ describe("a new SSH connection", () => {
     expect(sent.config).toEqual({ address: "192.0.2.20", port: 22, username: "brig", fingerprint, authentication: "key", allow: [], deny: [], acknowledgeRisky: false });
   });
 
-  it("keeps the typed settings off and disabled until Strict mode is chosen, then sends exactly what was switched on", async () => {
-    const calls = mockApi({ ...base, "POST /gateway/connections": () => ({ connection: { id: "box" } }) });
+  it("folds every typed section away while nothing is on in it, and opens it with its header button", async () => {
+    mockApi(base);
     await openNewSsh();
+    for (const title of ["System resources", "systemd", "Docker", "Kubernetes", "Files"]) {
+      const head = screen.getByRole("button", { name: title });
+      expect(head.getAttribute("aria-expanded"), title).toBe("false");
+      // The body is still in the page (what was typed in it is kept), only hidden.
+      expect(document.getElementById(head.getAttribute("aria-controls")!)!.hidden, title).toBe(true);
+    }
+    expect(screen.queryByRole("radiogroup", { name: "Docker Read" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Docker" }));
+    expect(screen.getByRole("button", { name: "Docker" }).getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("radiogroup", { name: "Docker Read" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Docker" }));
+    expect(screen.queryByRole("radiogroup", { name: "Docker Read" })).toBeNull();
+  });
+
+  it("keeps a section open once it was opened, even when its last setting goes back to Off", async () => {
+    mockApi(base);
+    await openNewSsh();
+    useHelper();
+    unfold("System resources");
+    const group = () => screen.getByRole("radiogroup", { name: "System resources Read" });
+    fireEvent.click(within(group()).getByRole("radio", { name: "Allow" }));
+    fireEvent.click(within(group()).getByRole("radio", { name: "Off" }));
+    expect(screen.getByRole("button", { name: "System resources" }).getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("uses the login shell by default: a section is off and locked until it is allowed, behind a warning, and then sends exactly what was switched on", async () => {
+    const calls = mockApi({ ...base, "POST /gateway/connections": () => ({ connection: { id: "box" } }) });
+    const go = vi.fn();
+    page(<NewGatewayConnectionPage go={go} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^SSH/ }));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Box" } });
+    fireEvent.change(screen.getByLabelText("IP address"), { target: { value: "192.0.2.20" } });
+    fireEvent.change(screen.getByLabelText("User on the host"), { target: { value: "brig" } });
+    fireEvent.change(screen.getByLabelText("Host key fingerprint"), { target: { value: fingerprint } });
+    expect(screen.getByRole("radio", { name: /^Login shell/ })).toHaveProperty("checked", true);
+    // No "use key sign-in" or "use Strict mode" shortcut is offered any more.
+    expect(screen.queryByRole("button", { name: "Use Strict mode" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Use key sign-in" })).toBeNull();
+
+    unfold("Docker");
     const dockerRead = () => screen.getByRole("radiogroup", { name: "Docker Read" });
-    expect(screen.getByText(/These need Strict mode and key sign-in/)).toBeTruthy();
+    expect(within(dockerRead()).getAllByRole("radio").every(r => (r as HTMLButtonElement).disabled)).toBe(true);
+    expect(within(screen.getByRole("region", { name: "Docker" })).getByText(/Off\. Press "Allow through the login shell"/)).toBeTruthy();
+
+    // The warning comes first; cancelling changes nothing.
+    fireEvent.click(screen.getByRole("button", { name: "Allow through the login shell (Docker)" }));
+    const dialog = screen.getByRole("dialog", { name: "Allow Docker without the helper?" });
+    expect(within(dialog).getByText(/less secure than the reviewed helper/)).toBeTruthy();
+    expect(within(dialog).getByText(/Nothing on the host confines that account/)).toBeTruthy();
+    expect(within(dialog).getByText(/without a password, and only where you add the sudoers lines/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(within(dockerRead()).getAllByRole("radio").every(r => (r as HTMLButtonElement).disabled)).toBe(true);
 
-    fireEvent.click(screen.getByRole("button", { name: "Use Strict mode" }));
-    expect((screen.getByLabelText("Mode") as HTMLSelectElement).value).toBe("strict");
-    expect(screen.queryByText(/These need Strict mode/)).toBeNull();
-
-    fireEvent.click(within(screen.getByRole("radiogroup", { name: "System resources Read" })).getByRole("radio", { name: "Allow" }));
+    await allowThrough("Docker");
+    expect(within(dockerRead()).getAllByRole("radio").some(r => (r as HTMLButtonElement).disabled)).toBe(false);
+    expect(screen.getByRole("button", { name: "Stop and switch off Docker" })).toBeTruthy();
     fireEvent.click(within(dockerRead()).getByRole("radio", { name: "Allow" }));
     fireEvent.click(within(screen.getByRole("radiogroup", { name: "Docker Update" })).getByRole("radio", { name: "Review" }));
-    fireEvent.click(within(screen.getByRole("radiogroup", { name: "systemd Read" })).getByRole("radio", { name: "Allow" }));
 
     // Only certain containers: the list is required, a hex-only name is refused, and a good one is sent.
     fireEvent.click(screen.getByLabelText("Allow only certain containers"));
@@ -144,35 +202,103 @@ describe("a new SSH connection", () => {
     fireEvent.click(screen.getByRole("button", { name: /Add container/ }));
     fireEvent.change(screen.getByLabelText("Containers 1"), { target: { value: "cafe" } });
     expect(screen.getByText(/not only hex digits/)).toBeTruthy();
-    expect(create.disabled).toBe(true);
     fireEvent.change(screen.getByLabelText("Containers 1"), { target: { value: "web" } });
     expect(create.disabled).toBe(false);
 
     fireEvent.click(create);
     await waitFor(() => expect(calls.some(c => c.key === "POST /gateway/connections")).toBe(true));
-    expect(sentOf(calls).config).toMatchObject({
-      mode: "strict", resources: "allow", systemd: { read: "allow" }, docker: { read: "allow", update: "review", onlyContainers: true, containers: ["web"] },
-    });
-    expect(Object.keys(sentOf(calls).config)).not.toContain("kubernetes");
-    expect(Object.keys(sentOf(calls).config)).not.toContain("files");
+    const config = sentOf(calls).config;
+    expect(config).toMatchObject({ viaShell: ["docker"], docker: { read: "allow", update: "review", onlyContainers: true, containers: ["web"] } });
+    expect(Object.keys(config)).not.toContain("mode");
+    for (const k of ["resources", "systemd", "kubernetes", "files"]) expect(Object.keys(config)).not.toContain(k);
+    // A host that needs setting up is set up next, not looked at on the overview.
+    await waitFor(() => expect(go).toHaveBeenCalledWith("connections/box/host-setup"));
   });
 
-  it("blocks Create when a typed setting is on but the sign-in is a password", async () => {
+  it("says Allow through password when the sign-in is a password, and asks Files for a typed confirmation and its own warning", async () => {
     mockApi(base);
     await openNewSsh();
-    fireEvent.click(screen.getByRole("button", { name: "Use Strict mode" }));
-    fireEvent.click(within(screen.getByRole("radiogroup", { name: "System resources Read" })).getByRole("radio", { name: "Allow" }));
     fireEvent.change(screen.getByLabelText("Sign in with"), { target: { value: "password" } });
-    expect((screen.getByRole("button", { name: "Create connection" }) as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getAllByText(/need key sign-in/).length).toBeGreaterThan(0);
-    fireEvent.click(screen.getByRole("button", { name: "Use key sign-in" }));
-    expect((screen.getByRole("button", { name: "Create connection" }) as HTMLButtonElement).disabled).toBe(false);
+    unfold("Files");
+    expect(screen.queryByRole("button", { name: /Allow through the login shell/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Allow through password (Files)" }));
+    const dialog = screen.getByRole("dialog", { name: "Allow Files without the helper?" });
+    expect(within(dialog).getByText(/Files are the riskiest part/)).toBeTruthy();
+    expect(within(dialog).getByText(/6 KiB/)).toBeTruthy();
+    expect(within(dialog).getByText(/its password/)).toBeTruthy();
+    const confirm = within(dialog).getByRole("button", { name: "Allow through password" }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+    fireEvent.change(within(dialog).getByLabelText("Confirmation"), { target: { value: "allow files" } });
+    expect(confirm.disabled).toBe(false);
+    fireEvent.click(confirm);
+    expect(screen.getByRole("button", { name: "Stop and switch off Files" })).toBeTruthy();
+    expect(screen.getByText(/6 KiB per write, text only/)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/docs\/|\.md\b/);
+  });
+
+  it("stops and switches a section off in one step", async () => {
+    mockApi(base);
+    await openNewSsh();
+    unfold("System resources");
+    await allowThrough("System resources");
+    fireEvent.click(within(screen.getByRole("radiogroup", { name: "System resources Read" })).getByRole("radio", { name: "Allow" }));
+    fireEvent.click(screen.getByRole("button", { name: "Stop and switch off System resources" }));
+    expect(within(screen.getByRole("radiogroup", { name: "System resources Read" })).getByRole("radio", { name: "Off" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("button", { name: "Allow through the login shell (System resources)" })).toBeTruthy();
+  });
+
+  it("chooses the reviewed helper as a whole: key sign-in, no login-shell sections, the helper path, and exactly what was switched on", async () => {
+    const calls = mockApi({ ...base, "POST /gateway/connections": () => ({ connection: { id: "box" } }) });
+    const go = vi.fn();
+    page(<NewGatewayConnectionPage go={go} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^SSH/ }));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Box" } });
+    fireEvent.change(screen.getByLabelText("IP address"), { target: { value: "192.0.2.20" } });
+    fireEvent.change(screen.getByLabelText("User on the host"), { target: { value: "brig" } });
+    fireEvent.change(screen.getByLabelText("Host key fingerprint"), { target: { value: fingerprint } });
+    fireEvent.change(screen.getByLabelText("Sign in with"), { target: { value: "password" } });
+    unfold("System resources");
+    await allowThrough("System resources");
+    useHelper();
+    // The helper is reached by a key only, and never together with the login shell.
+    expect((screen.getByLabelText("Sign in with") as HTMLSelectElement).value).toBe("key");
+    expect((screen.getByLabelText("Sign in with") as HTMLSelectElement).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: /Allow through/ })).toBeNull();
+    expect((screen.getByLabelText("Helper path on the host") as HTMLInputElement).value).toBe("/usr/local/sbin/piratebrig-exec");
+
+    fireEvent.click(within(screen.getByRole("radiogroup", { name: "System resources Read" })).getByRole("radio", { name: "Allow" }));
+    unfold("Docker"); unfold("systemd");
+    fireEvent.click(within(screen.getByRole("radiogroup", { name: "Docker Read" })).getByRole("radio", { name: "Allow" }));
+    fireEvent.click(within(screen.getByRole("radiogroup", { name: "systemd Read" })).getByRole("radio", { name: "Allow" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create connection" }));
+    await waitFor(() => expect(calls.some(c => c.key === "POST /gateway/connections")).toBe(true));
+    const config = sentOf(calls).config;
+    expect(config).toMatchObject({ mode: "strict", authentication: "key", resources: "allow", systemd: { read: "allow" }, docker: { read: "allow" } });
+    expect(Object.keys(config)).not.toContain("viaShell");
+    await waitFor(() => expect(go).toHaveBeenCalledWith("connections/box/host-setup"));
+  });
+
+  it("holds back Create when a section is on but not allowed without the helper, and lets the owner allow it", async () => {
+    mockApi(base);
+    await openNewSsh();
+    useHelper();
+    unfold("System resources");
+    fireEvent.click(within(screen.getByRole("radiogroup", { name: "System resources Read" })).getByRole("radio", { name: "Allow" }));
+    const create = () => screen.getByRole("button", { name: "Create connection" }) as HTMLButtonElement;
+    expect(create().disabled).toBe(false);
+    // Back to the login shell: the setting stays, but it is not allowed there until the owner says so.
+    fireEvent.click(screen.getByRole("radio", { name: /^Login shell/ }));
+    expect(create().disabled).toBe(true);
+    expect(screen.getAllByText(/allow it through the login shell, or use the reviewed helper/).length).toBeGreaterThan(0);
+    await allowThrough("System resources");
+    expect(create().disabled).toBe(false);
   });
 
   it("edits file settings: a general row, specific paths with their own verbs, a never-touch list, and says why a path is wrong", async () => {
     const calls = mockApi({ ...base, "POST /gateway/connections": () => ({ connection: { id: "box" } }) });
     await openNewSsh();
-    fireEvent.click(screen.getByRole("button", { name: "Use Strict mode" }));
+    useHelper();
+    unfold("Files");
     fireEvent.click(within(screen.getByRole("radiogroup", { name: "Files, everywhere Read" })).getByRole("radio", { name: "Allow" }));
 
     fireEvent.click(screen.getByRole("button", { name: /Add a path/ }));
@@ -199,7 +325,7 @@ describe("a new SSH connection", () => {
   it("makes Allow everything a deliberate act: a typed confirmation, a plain warning, every other setting overridden, and the acknowledgement sent with it", async () => {
     const calls = mockApi({ ...base, "POST /gateway/connections": () => ({ connection: { id: "box" } }) });
     await openNewSsh();
-    fireEvent.click(screen.getByRole("button", { name: "Use Strict mode" }));
+    useHelper();
     expect(screen.getByText(/most dangerous setting in PirateBrig/)).toBeTruthy();
     expect(screen.queryByText("Overridden by Allow everything")).toBeNull();
 
@@ -215,6 +341,7 @@ describe("a new SSH connection", () => {
 
     expect(screen.getAllByText("Overridden by Allow everything").length).toBeGreaterThanOrEqual(5);
     expect(screen.getByText("Allow everything is ON")).toBeTruthy();
+    unfold("Docker");
     expect(within(screen.getByRole("radiogroup", { name: "Docker Read" })).getAllByRole("radio").every(r => (r as HTMLButtonElement).disabled)).toBe(true);
 
     fireEvent.click(screen.getByRole("button", { name: "Create connection" }));
@@ -271,12 +398,66 @@ describe("the Host setup tab", () => {
     expect(document.body.textContent).not.toContain("PRIVATE KEY");
   });
 
-  it("explains itself and asks nothing of the broker when the connection is not in Strict mode", async () => {
+  it("explains itself and asks nothing of the broker when the connection uses neither the helper nor the login shell", async () => {
     const calls = mockApi(connectionRoutes("standard"));
     page(<GatewayConnectionPage id="box" go={vi.fn()} />);
     fireEvent.click(await screen.findByRole("tab", { name: "Host setup" }));
-    expect(await screen.findByText(/Host setup is for connections in Strict mode/)).toBeTruthy();
+    expect(await screen.findByText(/Host setup is for a connection that reaches the host with the reviewed helper or through the login shell/)).toBeTruthy();
     expect(calls.some(c => c.key.endsWith("/ssh-setup"))).toBe(false);
+  });
+
+  const shellSetup = {
+    ...setup, transport: "login_shell", helper: null, publicKey: undefined, keyFile: "",
+    sshdDropIn: "Match User brig\n    PermitTTY no", sudoers: { needed: false, commands: [], file: "" },
+    instructions: "PIRATEBRIG HOST SETUP for the connection \"Box\" (login shell)\n\nHARD RULES. Never ask for the account's password.\n",
+  };
+  const shellRoutes = (extra: object = {}) => ({ ...connectionRoutes("standard", { authentication: "password", viaShell: ["resources"], resources: "allow", ...extra }), "GET /gateway/connections/box/ssh-setup": () => shellSetup });
+
+  it("sets up a host that is reached through the login shell with a password: no helper, no public key, and no private text", async () => {
+    mockApi(shellRoutes());
+    page(<GatewayConnectionPage id="box" go={vi.fn()} />);
+    expect(await screen.findByText(/Set up the host/)).toBeTruthy();
+    fireEvent.click(await screen.findByRole("tab", { name: "Host setup" }));
+    expect(await screen.findByText(/No helper, so nothing limits the account/)).toBeTruthy();
+    expect(screen.getByText(/never asks for or types the account's password/)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "2. The password" })).toBeTruthy();
+    expect(screen.queryByLabelText("Public key")).toBeNull();
+    expect(screen.queryByText(/helper program/)).toBeNull();
+    expect(screen.getByLabelText("Instructions for the agent").textContent).toContain("Never ask for the account's password");
+    expect(document.body.textContent).not.toMatch(/docs\/|\.md\b/);
+  });
+
+  it("shows what a test of the login shell found, in words, and names the programs the host lacks", async () => {
+    mockApi({ ...shellRoutes(), "POST /gateway/connections/box/test": () => ({ ok: false, reachable: true, hostKey: "verified", authenticated: true, quoting: "exact", framing: "ok", shellNoise: true, shellTools: { missing: ["/usr/bin/df"] }, typedOperations: "not_ready", reason: "these programs were not found on the host: /usr/bin/df." }) });
+    page(<GatewayConnectionPage id="box" go={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Host setup" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Test now/ }));
+    expect(await screen.findByText(/not found: \/usr\/bin\/df/)).toBeTruthy();
+    expect(screen.getByText(/Password accepted/)).toBeTruthy();
+    expect(screen.getByText(/answers come back in the frame PirateBrig expects/)).toBeTruthy();
+    expect(screen.getByText(/start-up files print text before each command/)).toBeTruthy();
+    expect(screen.getByText(/these programs were not found on the host/)).toBeTruthy();
+  });
+
+  it("switches a password connection to a PirateBrig-made key in one request that carries the new sign-in and the key together", async () => {
+    const calls = mockApi({ ...shellRoutes(), "POST /gateway/connections/box": () => ({ connection: { id: "box" }, publicKey: setup.publicKey }) });
+    page(<GatewayConnectionPage id="box" go={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Host setup" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Switch to a PirateBrig-made key/ }));
+    const dialog = screen.getByRole("dialog", { name: "Switch to a PirateBrig-made key?" });
+    fireEvent.change(within(dialog).getByLabelText("Confirmation"), { target: { value: "box" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Make a new key" }));
+    await waitFor(() => expect(calls.some(c => c.key === "POST /gateway/connections/box")).toBe(true));
+    const sent = calls.find(c => c.key === "POST /gateway/connections/box")!.body;
+    expect(sent.generateKey).toBe(true);
+    expect(sent.config).toMatchObject({ authentication: "key", viaShell: ["resources"], resources: "allow" });
+    expect(Object.keys(sent.config)).not.toContain("mode");
+  });
+
+  it("opens Host setup straight away when the page is reached from a new connection", async () => {
+    mockApi(shellRoutes());
+    page(<GatewayConnectionPage id="box" go={vi.fn()} startTab="Host setup" />);
+    expect(await screen.findByText(/No helper, so nothing limits the account/)).toBeTruthy();
   });
 
   it("replaces the key pair only after the connection's id is typed, and sends nothing else with the request", async () => {
@@ -311,6 +492,19 @@ describe("the Host setup tab", () => {
 });
 
 describe("saving the settings of an existing connection", () => {
+  it("opens a section that has something in it, leaves the others folded, and saves the login-shell choice with it", async () => {
+    const calls = mockApi({ ...connectionRoutes("standard", { authentication: "password", viaShell: ["docker"], docker: { read: "allow" } }), "POST /gateway/connections/box": () => ({ connection: { id: "box" } }) });
+    page(<GatewayConnectionPage id="box" go={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Settings" }));
+    expect(screen.getByRole("button", { name: "Docker" }).getAttribute("aria-expanded")).toBe("true");
+    for (const title of ["System resources", "systemd", "Kubernetes", "Files"]) expect(screen.getByRole("button", { name: title }).getAttribute("aria-expanded"), title).toBe("false");
+    expect(screen.getByText("through the password")).toBeTruthy();
+    fireEvent.click(within(screen.getByRole("radiogroup", { name: "Docker Delete" })).getByRole("radio", { name: "Review" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(calls.some(c => c.key === "POST /gateway/connections/box")).toBe(true));
+    expect(calls.find(c => c.key === "POST /gateway/connections/box")!.body.config).toMatchObject({ authentication: "password", viaShell: ["docker"], docker: { read: "allow", delete: "review" } });
+  });
+
   it("keeps what is stored, sends the typed settings, and tells the owner a save cancels waiting approvals", async () => {
     const calls = mockApi({ ...connectionRoutes("strict", { resources: "allow", docker: { read: "allow", onlyContainers: true, containers: ["web"] } }), "POST /gateway/connections/box": () => ({ connection: { id: "box" } }) });
     page(<GatewayConnectionPage id="box" go={vi.fn()} />);

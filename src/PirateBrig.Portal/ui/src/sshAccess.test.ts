@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { EMPTY_SSH, sshConfig, sshFormFrom } from "./api";
 import {
-  EMPTY_ACCESS, accessConfig, accessFrom, accessProblems, containerProblem, namespaceProblem, pathProblem, programProblem, typedOn, type SshAccess,
+  EMPTY_ACCESS, accessConfig, accessFrom, accessProblems, allowViaShell, classTouched, containerProblem, namespaceProblem, pathProblem, programProblem, typedOn, withoutClass, type SshAccess,
 } from "./sshAccess";
 
 // The broker's source text, so the form can only name settings the broker reads, and the file paths it accepts are the ones the broker accepts.
@@ -16,7 +16,7 @@ const keysOf = (text: string, record: string) => {
 };
 
 const full: SshAccess = {
-  allowEverything: false, resources: "allow",
+  allowEverything: false, viaShell: [], resources: "allow",
   systemd: { read: "allow", update: "review", write: "off" },
   docker: { read: "allow", update: "allow", write: "off", delete: "review", only: true, names: ["web", " cache ", ""] },
   kubernetes: { read: "allow", update: "off", write: "off", delete: "off", only: true, names: ["apps"] },
@@ -62,15 +62,50 @@ describe("the typed settings of an SSH connection", () => {
     expect(sshFormFrom({ address: "192.0.2.1", mode: "strict", ...sent }).access).toEqual(back);
   });
 
-  it("need Strict mode and a key, and name at least one container or namespace when they limit to some", () => {
+  it("need a key for the helper, or each section allowed through the login shell, and name at least one container or namespace when they limit to some", () => {
     expect(accessProblems(full, { mode: "strict", authentication: "key" })).toEqual([]);
-    expect(accessProblems(full, { mode: "standard", authentication: "key" }).join(" ")).toMatch(/Strict mode/);
     expect(accessProblems(full, { mode: "strict", authentication: "password" }).join(" ")).toMatch(/key sign-in/);
     expect(accessProblems(EMPTY_ACCESS, { mode: "standard", authentication: "password" })).toEqual([]);
+    // Without the helper a section that is on has to be allowed through the shell, whatever the sign-in is.
+    const standard = accessProblems(full, { mode: "standard", authentication: "password" }).join(" ");
+    for (const title of ["System resources", "systemd", "Docker", "Kubernetes", "Files"]) expect(standard).toContain(title);
+    expect(standard).toMatch(/through the password/);
+    expect(accessProblems(full, { mode: "standard", authentication: "key" }).join(" ")).toMatch(/through the login shell/);
+    let allowed = full;
+    for (const c of ["resources", "systemd", "docker", "kubernetes", "files"] as const) allowed = allowViaShell(allowed, c);
+    expect(accessProblems(allowed, { mode: "standard", authentication: "password" })).toEqual([]);
+    // The login shell and the helper are never combined.
+    expect(accessProblems(allowed, { mode: "strict", authentication: "key" }).join(" ")).toMatch(/not used with the reviewed helper/);
     const none = { ...full, docker: { ...full.docker, names: [""] }, kubernetes: { ...full.kubernetes, names: [] } };
     const text = accessProblems(none, { mode: "strict", authentication: "key" }).join(" ");
     expect(text).toMatch(/Docker: name at least one container/);
     expect(text).toMatch(/Kubernetes: name at least one namespace/);
+  });
+
+  it("keep the login-shell choice per section, in the broker's order, and send it only when something is allowed", () => {
+    expect(accessConfig(EMPTY_ACCESS)).not.toHaveProperty("viaShell");
+    const a = allowViaShell(allowViaShell(EMPTY_ACCESS, "files"), "docker");
+    expect(a.viaShell).toEqual(["docker", "files"]);
+    expect(accessConfig(a).viaShell).toEqual(["docker", "files"]);
+    expect(accessFrom({ viaShell: ["files", "bogus", "resources", 5] }).viaShell).toEqual(["resources", "files"]);
+    // The helper is never combined with it: a strict connection sends none.
+    expect(sshConfig({ ...EMPTY_SSH, mode: "strict", access: a })).not.toHaveProperty("viaShell");
+    expect(sshConfig({ ...EMPTY_SSH, mode: "standard", access: a })).toHaveProperty("viaShell", ["docker", "files"]);
+    expect(sshFormFrom({ address: "192.0.2.1", viaShell: ["systemd"] }).access.viaShell).toEqual(["systemd"]);
+  });
+
+  it("turn a section off and take it out of the login shell together, and say which sections have something in them", () => {
+    const a = allowViaShell({ ...EMPTY_ACCESS, docker: { ...EMPTY_ACCESS.docker, read: "allow", only: true, names: ["web"] } }, "docker");
+    expect(classTouched(a, "docker")).toBe(true);
+    expect(classTouched(a, "systemd")).toBe(false);
+    expect(classTouched(allowViaShell(EMPTY_ACCESS, "resources"), "resources")).toBe(true);
+    expect(classTouched({ ...EMPTY_ACCESS, files: { ...EMPTY_ACCESS.files, deny: ["~/x"] } }, "files")).toBe(true);
+    const b = withoutClass(a, "docker");
+    expect(b.viaShell).toEqual([]);
+    expect(b.docker).toEqual(EMPTY_ACCESS.docker);
+    expect(typedOn(b)).toBe(false);
+    // The shared empty value is never changed by taking a section out.
+    expect(EMPTY_ACCESS.docker.names).toEqual([]);
   });
 
   it("refuse a path listed twice, a bad path, too many, and a never-touch list that is too long", () => {
