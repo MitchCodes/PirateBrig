@@ -100,7 +100,7 @@ public sealed partial class SshConnector
     };
 
     /// <summary>The classes that can be carried out through the login shell, without the helper (ADR 048). A class joins this set when its shell code is in place.</summary>
-    internal static readonly IReadOnlySet<string> ShellReady = new HashSet<string>(StringComparer.Ordinal);
+    internal static readonly IReadOnlySet<string> ShellReady = new HashSet<string>(StringComparer.Ordinal) { "systemd", "docker", "kubernetes" };
 
     /// <summary>
     /// How a class of typed operations reaches the host on this connection: <c>helper</c> (strict mode), <c>shell</c> (standard mode, and the owner allowed this class
@@ -445,6 +445,12 @@ public sealed partial class SshConnector
         if (CheckTyped(operation, args, ctx).Verdict == RuleVerdict.Blocked) throw new ToolException(ErrorCodes.PolicyDenied, "rule");
         var call = Plan(operation, args, c, ctx.Connection.Name);
         var endpoint = new SshEndpoint(IPAddress.Parse(c.Address), c.Port, c.Username, c.Fingerprint, c.Authentication);
+        // A class the owner allowed through the login shell never reaches the helper code below.
+        if (Via(c, call.Class) == "shell")
+        {
+            if (call.Argv is null) throw new ToolException(ErrorCodes.CapabilityUnavailable);
+            return call.Project!(await RunShellArgvAsync(c, endpoint, ctx, call.Argv, call.Timeout, call.Mutation, ct).ConfigureAwait(false));
+        }
         if (call.Request is not null)
         {
             var result = await RunHelperAsync(c, endpoint, ctx, call.Request, call.Timeout, ct, call.Mutation, files: call.Class == "files").ConfigureAwait(false);
