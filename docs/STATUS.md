@@ -179,7 +179,7 @@ Last run 2026-12-06 (`scripts/test.ps1`), Debug build, Windows 10 Pro 19045, .NE
 
 The 2026-12-04 run (0.5) had 261 unit, 796 integration (4 skipped), 121 security and 130 front-end tests. The 2026-12-03 run, with WSL and Docker available, had 261 unit, 566 integration (none skipped), 121 security and 96 front-end tests, all passing.
 
-On GitHub's hosted Windows runners there is no WSL, so the 19 WSL-dependent integration tests report as skipped there; that has not been run yet.
+On GitHub's hosted Windows runners there is no WSL distribution, so the WSL-dependent integration tests report as skipped there (50 skipped in the 2026-12-06 run). That run also showed `SshSudoersVisudoTests` failing instead of skipping: the runner has a `wsl.exe` that answers with an error rather than throwing, and the test only skipped on an exception. It now asks WSL first and skips; the Windows CI job had failed on every push since the 0.5 systemd and Docker tests for that reason. The fix was run here (with WSL, both pass); the runner itself has not yet run it.
 
 The integration suite needs WSL with an `Ubuntu` distribution for 19 of its tests (three of them publish the Linux build and run it under `/tmp` there, and one of those uses a second account, root, to show that another user is refused), four of which also need a running local Docker daemon with an `alpine` image already present (no image is pulled). Without it those tests report themselves as skipped with the reason; they do not pass silently.
 

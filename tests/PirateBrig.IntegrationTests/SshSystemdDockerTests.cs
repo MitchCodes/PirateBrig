@@ -537,6 +537,9 @@ public class SshSudoersVisudoTests
         string output; int code;
         try
         {
+            // A hosted Windows runner has a wsl.exe but no distribution: the call does not throw, it answers with an error, so ask first.
+            var (upCode, up) = await SshFixture.WslAsync("-d", "Ubuntu", "--exec", "sh", "-c", "echo up");
+            if (upCode != 0 || !up.Contains("up", StringComparison.Ordinal)) { Assert.Skip("WSL Ubuntu is not available"); return; }
             var file = "/tmp/piratebrig-sudoers-" + Guid.NewGuid().ToString("N");
             (code, output) = await SshFixture.WslAsync("-d", "Ubuntu", "--", "sh", "-c", $"command -v visudo >/dev/null || {{ echo NOVISUDO; exit 0; }}; echo {Convert.ToBase64String(Encoding.UTF8.GetBytes(text))} | base64 -d > {file}; visudo -cf {file} && echo ACCEPTED || echo REFUSED; rm -f {file}");
         }
