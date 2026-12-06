@@ -10,7 +10,7 @@ namespace PirateBrig.Broker.Connections;
 /// pure function of the saved settings: it reads nothing from a host, installs nothing and holds no secret. Every value that reaches a command is one the
 /// connection's settings already restrict to a safe alphabet, and is single-quoted or escaped anyway; the public key is the only key material in it.
 /// </summary>
-public static class SshSetup
+public static partial class SshSetup
 {
     public sealed record Input(string ConnectionId, string ConnectionName, SshConnector.Config Config, SshKeys.PublicKey? Key);
 
@@ -19,7 +19,7 @@ public static class SshSetup
         string? PublicKey, string? Fingerprint,
         bool NeedsSudoers, IReadOnlyList<string> SudoersCommands, string SudoersFile,
         string SshdDropIn, string KeyFile, string? KubernetesRbac,
-        string Instructions, string HelperText);
+        string Instructions, string HelperText, string Transport = "helper");
 
     /// <summary>The line a quoted word needs: a single-quoted string whatever it holds.</summary>
     internal static string Q(string text) => "'" + text.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
@@ -38,6 +38,8 @@ public static class SshSetup
     public static Result Build(Input input)
     {
         var c = input.Config;
+        // A connection that does not use the helper gets the text for the login shell instead.
+        if (c.Mode != "strict") return BuildShell(input);
         // The saved settings were validated when they were stored; this is the second look, because this text becomes commands somebody runs as root.
         if (!UserName.IsMatch(c.Username ?? "") || !SafePath.IsMatch(c.Helper ?? "") || c.Helper!.Contains("//", StringComparison.Ordinal) || c.Helper.Contains("/../", StringComparison.Ordinal)
             || !System.Net.IPAddress.TryParse(c.Address, out _) || !AddressText.IsMatch(c.Address) || c.Port is < 1 or > 65535)
@@ -195,38 +197,7 @@ public static class SshSetup
         }
         Line();
 
-        if (rbac is not null)
-        {
-            var kubectl = SshAccessRules.Program_(c.Programs, "kubectl");
-            Line("STEP 7. Kubernetes  [ASK]");
-            Line("  PirateBrig reaches the cluster only through kubectl on this machine, with a kubeconfig that belongs to the account. That kubeconfig must be a NARROW one: never copy the");
-            Line("  owner's admin kubeconfig to the account. This step uses the owner's own cluster access (the kubectl you are already allowed to use) to make a service account with only the");
-            Line("  rights below and to write a kubeconfig that holds its token. Ask the owner first, and tell them which cluster the kubectl you are about to use points at:");
-            Block("kubectl config current-context");
-            Line("  Apply this (kubectl apply -f - with the text on standard input, or save it to a private file and apply that):");
-            Block(rbac);
-            Line("  Then create the kubeconfig for the account. The token stays in a shell variable and in the file; never print it:");
-            Block($$"""
-                d="$(mktemp -d)"
-                home="$(getent passwd {{Q(user)}} | cut -d: -f6)"
-                server="$(kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.server}')"
-                kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > "$d/ca.crt"
-                token="$(kubectl -n piratebrig-system get secret piratebrig-broker-token -o jsonpath='{.data.token}' | base64 -d)"
-                install -d -o {{Q(user)}} -g {{Q(user)}} -m 0700 "$home/.kube"
-                kc="$home/.kube/config"
-                kubectl --kubeconfig "$kc" config set-cluster piratebrig --server "$server" --certificate-authority "$d/ca.crt" --embed-certs=true
-                kubectl --kubeconfig "$kc" config set-credentials piratebrig --token "$token"
-                kubectl --kubeconfig "$kc" config set-context piratebrig --cluster piratebrig --user piratebrig
-                kubectl --kubeconfig "$kc" config use-context piratebrig
-                chown {{Q(user)}}:{{Q(user)}} "$kc"; chmod 0600 "$kc"; unset token; rm -rf "$d"
-                """);
-            Line($"  Check what the account can and cannot do (as the account, with {kubectl}): it must be able to list pods where the owner allowed it, and must be refused for secrets:");
-            Block($"""
-                sudo -u {Q(user)} env HOME="$home" KUBECONFIG="$kc" {Q(kubectl)} auth can-i list secrets --all-namespaces
-                """);
-            Line("  Expect: no. If it says yes, STOP: the rights are wider than intended; remove the service account and tell the owner.");
-            Line();
-        }
+        if (rbac is not null) KubernetesStep(Line, Block, c, user, rbac, 7);
 
         Line("STEP 8. Check the result and report");
         Block($"""
@@ -263,6 +234,42 @@ public static class SshSetup
         Line("=== END OF THE HELPER FILE ===");
 
         return new Result(user, helper, HelperAssets.Version, HelperAssets.Sha256, helperBytes, plainKey, input.Key?.Fingerprint, needsSudoers, commands, sudoers, sshd, input.Key is null ? "" : keyLine + "\n", rbac, sb.ToString(), helperText);
+    }
+
+    /// <summary>The Kubernetes step, the same for both ways of reaching the host: narrow rights for a service account, and a kubeconfig that holds only its token.</summary>
+    private static void KubernetesStep(Action<string> lineOut, Action<string> blockOut, SshConnector.Config c, string user, string rbac, int number)
+    {
+        void Line(string text = "") => lineOut(text);
+        void Block(string text) => blockOut(text);
+        var kubectl = SshAccessRules.Program_(c.Programs, "kubectl");
+        Line($"STEP {number}. Kubernetes  [ASK]");
+        Line("  PirateBrig reaches the cluster only through kubectl on this machine, with a kubeconfig that belongs to the account. That kubeconfig must be a NARROW one: never copy the");
+        Line("  owner's admin kubeconfig to the account. This step uses the owner's own cluster access (the kubectl you are already allowed to use) to make a service account with only the");
+        Line("  rights below and to write a kubeconfig that holds its token. Ask the owner first, and tell them which cluster the kubectl you are about to use points at:");
+        Block("kubectl config current-context");
+        Line("  Apply this (kubectl apply -f - with the text on standard input, or save it to a private file and apply that):");
+        Block(rbac);
+        Line("  Then create the kubeconfig for the account. The token stays in a shell variable and in the file; never print it:");
+        Block($$"""
+            d="$(mktemp -d)"
+            home="$(getent passwd {{Q(user)}} | cut -d: -f6)"
+            server="$(kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.server}')"
+            kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d > "$d/ca.crt"
+            token="$(kubectl -n piratebrig-system get secret piratebrig-broker-token -o jsonpath='{.data.token}' | base64 -d)"
+            install -d -o {{Q(user)}} -g {{Q(user)}} -m 0700 "$home/.kube"
+            kc="$home/.kube/config"
+            kubectl --kubeconfig "$kc" config set-cluster piratebrig --server "$server" --certificate-authority "$d/ca.crt" --embed-certs=true
+            kubectl --kubeconfig "$kc" config set-credentials piratebrig --token "$token"
+            kubectl --kubeconfig "$kc" config set-context piratebrig --cluster piratebrig --user piratebrig
+            kubectl --kubeconfig "$kc" config use-context piratebrig
+            chown {{Q(user)}}:{{Q(user)}} "$kc"; chmod 0600 "$kc"; unset token; rm -rf "$d"
+            """);
+        Line($"  Check what the account can and cannot do (as the account, with {kubectl}): it must be able to list pods where the owner allowed it, and must be refused for secrets:");
+        Block($"""
+            sudo -u {Q(user)} env HOME="$home" KUBECONFIG="$kc" {Q(kubectl)} auth can-i list secrets --all-namespaces
+            """);
+        Line("  Expect: no. If it says yes, STOP: the rights are wider than intended; remove the service account and tell the owner.");
+        Line();
     }
 
     private static string Path(string file) => file[..file.LastIndexOf('/')] is { Length: > 0 } dir ? dir : "/";

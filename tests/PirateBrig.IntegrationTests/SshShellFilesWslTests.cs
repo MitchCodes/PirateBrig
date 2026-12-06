@@ -306,6 +306,19 @@ public class SshShellFilesWslTests
     }
 
     [Fact]
+    public async Task The_tools_check_names_exactly_the_programs_that_are_missing_on_a_real_host()
+    {
+        await NeedWslAsync();
+        var answer = await RunScriptAsync(SshConnector.ShellToolsScript, "/bin/sh", "/nonexistent/prog", "find", "no-such-tool", "$(touch " + T + "/pwned3)");
+        Assert.Equal("/nonexistent/prog\nno-such-tool\n$(touch " + T + "/pwned3)\n", answer);
+        Assert.NotEqual(0, (await WslAsync($"test -e {T}/pwned3")).Code);
+        // Every program the files scripts and the other classes need is on a normal host.
+        var all = SshConnector.ShellPrograms(new SshConnector.Config(Address: "192.0.2.1", Username: "u", Fingerprint: Fingerprint, ViaShell: ["resources", "files"]));
+        Assert.Contains("realpath", all);
+        Assert.Equal("", (await RunScriptAsync(SshConnector.ShellToolsScript, [.. all])).Trim());
+    }
+
+    [Fact]
     public async Task A_replacement_whose_guard_does_not_match_the_file_changes_nothing_and_leaves_no_temporary_file()
     {
         await NeedWslAsync(); await TreeAsync();

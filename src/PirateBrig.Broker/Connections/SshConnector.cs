@@ -340,6 +340,7 @@ public sealed partial class SshConnector(ISshCommandRunner runner) : IConnector,
         try
         {
             if (c.Mode == "strict") return await TestStrictAsync(c, endpoint, probeWord[0], ctx, ct).ConfigureAwait(false);
+            if (c.ViaShell is { Count: > 0 }) return await TestShellAsync(c, endpoint, probeWord[0], ctx, ct).ConfigureAwait(false);
             var text = SshCommandRules.Render(["printf", "%s", probeWord[0]]);
             var r = await runner.RunAsync(endpoint, ctx.Secret ?? throw new ToolException(ErrorCodes.CredentialUnavailable), text, TimeSpan.FromSeconds(15), 4096, ct).ConfigureAwait(false);
             var quoting = r.ExitStatus == 0 && r.Stdout == probeWord[0];
@@ -483,6 +484,7 @@ public sealed partial class SshConnector(ISshCommandRunner runner) : IConnector,
                 ? "Send argv: the full path of the program first, then each argument as a separate word. No shell is involved, so pipes, redirection, globs and substitution do not exist."
                 : "Send argv: the program and each argument as separate words. Words are quoted exactly, so pipes, redirection, globs and substitution do not work.",
             mode = c.Mode,
+            typedOperationsVia = c.Mode == "strict" ? "the reviewed helper" : c.ViaShell is { Count: > 0 } ? "fixed commands through the login shell: " + string.Join(", ", c.ViaShell) : null,
             allowed = c.Allow ?? [], denied = c.Deny ?? [],
             note = "A command that matches an allowed pattern runs at once. One that matches nothing needs a human approval. A denied command is always refused.",
         };

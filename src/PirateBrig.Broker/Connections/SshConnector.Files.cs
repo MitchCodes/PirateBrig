@@ -217,8 +217,13 @@ public sealed partial class SshConnector
         var files = c.Files;
         Dictionary<string, string> For(FsVerbs? v) => FsPolicy.Verbs.Where(verbs.Contains).ToDictionary(verb => verb, verb => AccessMode.Of(FsPolicy.Of(v, verb)));
         var everything = c.AllowEverything;
+        var shell = Via(c, "files") == "shell";
         return new
         {
+            via = shell ? "login_shell" : "helper",
+            transport = shell
+                ? "Files are reached through the SSH account's login shell: PirateBrig runs one fixed script per action, with the path and the content as parameters (never as script text). A path that goes through a link is refused, a change is made on a new file next to the target and put in place with one rename or link, and nothing recursive exists. There is no helper that holds the file open from the check to the action, so a person on the host who can rearrange the folders on a path at that moment could redirect it. Content is limited to 6 KiB per call."
+                : "Files are reached through a reviewed helper on the host, which walks the real path without following links and acts only on what it holds open.",
             allowEverything = everything,
             general = everything ? FsPolicy.Verbs.Where(verbs.Contains).ToDictionary(verb => verb, _ => AccessMode.Allow) : For(files?.General),
             // With "allow everything" the entries add nothing and are not shown.
@@ -226,7 +231,7 @@ public sealed partial class SshConnector
             neverTouch = files?.Deny ?? [],
             protectedPaths = new { cannotBeRead = FsPolicy.ReadFloor, cannotBeChanged = FsPolicy.WriteFloor, alsoCannotBeRead = "the private host keys /etc/ssh/ssh_host_* (not the .pub files)", alsoCannotBeChanged = "the helper program itself" },
             pathRules = "absolute (/srv/app/config.yml), or ~ or ~/relative for the home directory of the SSH account. No '.' or '..' parts, no '//', no trailing '/', and none of \\ $ % * ? [ ] { } ` \" ' < > | ; & ! #. A link is never followed: a path that goes through one is refused.",
-            limits = new { contentBytes = FsPolicy.MaxContentBytes, readBytesPerCall = FsPolicy.MaxContentBytes, listEntries = 500, replaceTextFileBytes = 262_144, replaceTextOldCharacters = FsPolicy.MaxReplaceOld, replaceTextNewCharacters = FsPolicy.MaxReplaceNew },
+            limits = new { contentBytes = shell ? ShellMaxContent : FsPolicy.MaxContentBytes, readBytesPerCall = FsPolicy.MaxContentBytes, listEntries = 500, replaceTextFileBytes = shell ? ShellMaxContent : 262_144, replaceTextOldCharacters = FsPolicy.MaxReplaceOld, replaceTextNewCharacters = FsPolicy.MaxReplaceNew },
             behaviour = new
             {
                 create = "only a path that does not exist yet; the parent must exist",

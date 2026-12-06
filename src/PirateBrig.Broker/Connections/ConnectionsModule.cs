@@ -510,6 +510,7 @@ public sealed class ConnectionsModule
             id = f.Connection.Id, name = f.Connection.Name, enabled = f.Connection.Enabled,
             allowEverything = f.Rows.Any(r => r.Setting == "everything"),
             limits = ssh.Limits(Connections.LoadConfig(f.Connection.Id)),
+            transport = ssh.TransportView(Connections.LoadConfig(f.Connection.Id)),
             operations = f.Rows.Select(r => new
             {
                 operation = r.Operation, tool = ConnectorRegistry.ToolName("ssh", r.Operation), @class = r.Class, setting = r.Setting, via = r.Via == "shell" ? "login_shell" : "helper",
@@ -524,7 +525,7 @@ public sealed class ConnectionsModule
         return Task.FromResult<object>(new
         {
             connections = list,
-            howToRead = "setting is how the owner set that kind of access: allow (runs at once if your own permission allows it), review (a person approves every single request, whatever your own permission is) or everything (the owner switched on Allow everything for this connection, which lifts the per-class limits). effective is what happens when you call the tool. Commands you send through ssh_exec are judged separately: see ssh_rules.",
+            howToRead = "setting is how the owner set that kind of access: allow (runs at once if your own permission allows it), review (a person approves every single request, whatever your own permission is) or everything (the owner switched on Allow everything for this connection, which lifts the per-class limits). effective is what happens when you call the tool. via says how the operation reaches the host: helper (a reviewed helper program that confines the request) or login_shell (fixed commands the broker builds and quotes, run through the SSH account's login shell; transport says what that does and does not confine, and which programs it uses). Either way you never send shell text. Commands you send through ssh_exec are judged separately: see ssh_rules.",
         });
     }
 
@@ -684,14 +685,15 @@ public sealed class ConnectionsModule
             var c = Connections.Get(Check.Id(StrictJson.Read<IdArg>(p, "params").Id, "id")) ?? throw new ToolException(ErrorCodes.NotFound);
             if (c.Type != "ssh") throw new ToolException(ErrorCodes.CapabilityUnavailable);
             var config = SshConnector.ReadConfig(Connections.LoadConfig(c.Id));
-            // Only the strict mode runs the helper; the setup text would install something the connection never uses.
-            if (config.Mode != "strict") throw new ToolException(ErrorCodes.PreconditionFailed);
+            // A connection that uses the helper gets the helper's setup text; one that uses the login shell gets the text for that, and only when a class goes through it.
+            if (config.Mode != "strict" && config.ViaShell is not { Count: > 0 }) throw new ToolException(ErrorCodes.PreconditionFailed);
             var setup = SshSetup.Build(new SshSetup.Input(c.Id, c.Name, config, SshKey(c)));
             return new
             {
                 connection = new { c.Id, c.Name, c.Revision },
+                transport = setup.Transport,
                 account = setup.Account,
-                helper = new { path = setup.HelperPath, version = setup.HelperVersion, sha256 = setup.HelperSha256, bytes = setup.HelperBytes },
+                helper = setup.Transport == "helper" ? new { path = setup.HelperPath, version = setup.HelperVersion, sha256 = setup.HelperSha256, bytes = setup.HelperBytes } : null,
                 publicKey = setup.PublicKey is null ? null : new { algorithm = SshKey(c)!.Algorithm, authorizedKey = setup.PublicKey, fingerprint = setup.Fingerprint },
                 sudoers = new { needed = setup.NeedsSudoers, commands = setup.SudoersCommands, file = setup.SudoersFile },
                 sshdDropIn = setup.SshdDropIn, keyFile = setup.KeyFile, kubernetesRbac = setup.KubernetesRbac,
