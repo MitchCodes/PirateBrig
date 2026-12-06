@@ -100,7 +100,7 @@ public sealed partial class SshConnector
     };
 
     /// <summary>The classes that can be carried out through the login shell, without the helper (ADR 048). A class joins this set when its shell code is in place.</summary>
-    internal static readonly IReadOnlySet<string> ShellReady = new HashSet<string>(StringComparer.Ordinal) { "systemd", "docker", "kubernetes" };
+    internal static readonly IReadOnlySet<string> ShellReady = new HashSet<string>(StringComparer.Ordinal) { "resources", "systemd", "docker", "kubernetes" };
 
     /// <summary>
     /// How a class of typed operations reaches the host on this connection: <c>helper</c> (strict mode), <c>shell</c> (standard mode, and the owner allowed this class
@@ -448,6 +448,7 @@ public sealed partial class SshConnector
         // A class the owner allowed through the login shell never reaches the helper code below.
         if (Via(c, call.Class) == "shell")
         {
+            if (call.Class == "resources") return ProjectResources(await ReadResourcesThroughShellAsync(c, endpoint, ctx, call.Timeout, ct).ConfigureAwait(false));
             if (call.Argv is null) throw new ToolException(ErrorCodes.CapabilityUnavailable);
             return call.Project!(await RunShellArgvAsync(c, endpoint, ctx, call.Argv, call.Timeout, call.Mutation, ct).ConfigureAwait(false));
         }
@@ -589,6 +590,11 @@ public sealed partial class SshConnector
         try { row = result.Deserialize<ResourcesRow>(HelperOptions); }
         catch (Exception e) when (e is JsonException or ArgumentException or NotSupportedException) { throw new ToolException(ErrorCodes.ResponseRejected); }
         if (row is null) throw new ToolException(ErrorCodes.ResponseRejected);
+        return ProjectResources(row);
+    }
+
+    private static object ProjectResources(ResourcesRow row)
+    {
         var cpu = row.CpuPercent is { } p && double.IsFinite(p) ? Math.Clamp(Math.Round(p, 1), 0, 100) : (double?)null;
         var load = row.LoadAverage is { Count: 3 } l && l.All(double.IsFinite) ? l.Select(x => Math.Round(Math.Max(0, x), 2)).ToArray() : null;
         double? Percent(long? used, long? total) => used is >= 0 && total is > 0 ? Math.Round(100.0 * used.Value / total.Value, 1) : null;

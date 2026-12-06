@@ -241,6 +241,67 @@ public class SshShellTests
         Assert.Equal(thrown, (await b.CallAsync("ssh_docker_read", """{"connection":"box","action":"list_images"}""")).Error!.Code);
     }
 
+    // ---------------------------------------------------------------- system resources
+
+    private static string Head(params (string File, string Text)[] parts) => string.Join("\n", parts.Select(p => $"==> {p.File} <==\n{p.Text}"));
+
+    private static readonly (string, string)[] GoodProc =
+    [
+        ("/proc/stat", "cpu  1 2 3 4\ncpu0 1 2 3 4\ncpu1 1 2 3 4\nintr 0\n"),
+        ("/proc/meminfo", "MemTotal:       16384000 kB\nMemFree: 1 kB\nMemAvailable:    8192000 kB\nSwapTotal:       2048000 kB\nSwapFree:        2048000 kB\n"),
+        ("/proc/loadavg", "0.10 0.20 0.30 1/200 12345\n"), ("/proc/uptime", "3600.55 7000.00\n"),
+        ("/proc/net/dev", "Inter-|   Receive |  Transmit\n face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n    lo: 5 1 0 0 0 0 0 0 5 1 0 0 0 0 0 0\n  eth0: 1000 10 0 0 0 0 0 0 2000 20 0 0 0 0 0 0\n"),
+        ("/proc/sys/kernel/osrelease", "6.1.0-test\n"),
+    ];
+
+    private static Dictionary<string, object?> ResourcesConfig()
+    {
+        var c = Config(via: ["resources"]);
+        c["resources"] = "allow";
+        return c;
+    }
+
+    [Fact]
+    public async Task Resources_are_worked_out_from_two_fixed_commands_and_a_part_that_is_missing_or_wrong_is_left_out()
+    {
+        var (b, runner) = await ArrangeAsync(ResourcesConfig());
+        await using var _b = b;
+        runner.Reply = c => InnerOf(c).Contains("/usr/bin/head", StringComparison.Ordinal)
+            ? Framed(c, Head(GoodProc))
+            : Framed(c, "Filesystem Type 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 ext4 1000000 250000 750000 25% /\ntmpfs tmpfs 100 1 99 1% /run\n/dev/sdb1 ext4 2000 not-a-number 1 1% /bad\n/dev/sdc1 xfs 2000 1000 1000 50% /mnt/with space\n");
+        var r = await b.CallAsync("ssh_system_resources", """{"connection":"box"}""");
+        Assert.True(r.Ok, r.Error?.Code);
+        var d = r.Result!.Value.GetProperty("data").GetProperty("result");
+        Assert.Equal(2, d.GetProperty("cpuCount").GetInt32());
+        Assert.Equal(16384000L * 1024, d.GetProperty("memory").GetProperty("totalBytes").GetInt64());
+        Assert.Equal(50, d.GetProperty("memory").GetProperty("usedPercent").GetDouble());
+        Assert.Equal(0, d.GetProperty("swap").GetProperty("usedBytes").GetInt64());
+        Assert.Equal(3600, d.GetProperty("uptimeSeconds").GetInt64());
+        Assert.Equal("6.1.0-test", d.GetProperty("kernel").GetString());
+        var net = Assert.Single(d.GetProperty("network").EnumerateArray());
+        Assert.Equal(("eth0", 1000L, 2000L), (net.GetProperty("interface").GetString(), net.GetProperty("rxBytes").GetInt64(), net.GetProperty("txBytes").GetInt64()));
+        // Only real file systems, and a line that is not made of numbers is skipped.
+        Assert.Equal(["/", "/mnt/with space"], d.GetProperty("disks").EnumerateArray().Select(x => x.GetProperty("mount").GetString()).ToArray());
+        // Both commands are fixed and carry no word from the agent.
+        Assert.Equal(Prefix.Replace(" 29 ", " 19 ") + "/usr/bin/head -v -c 65536 -- /proc/stat /proc/meminfo /proc/loadavg /proc/uptime /proc/net/dev /proc/sys/kernel/osrelease", InnerOf(runner.Commands[0]));
+        Assert.Equal(Prefix.Replace(" 29 ", " 19 ") + "/usr/bin/df -P -k -T", InnerOf(runner.Commands[1]));
+    }
+
+    [Fact]
+    public async Task A_resources_answer_with_a_file_missing_or_repeated_is_not_used_and_a_df_that_fails_only_loses_the_disks()
+    {
+        var (b, runner) = await ArrangeAsync(ResourcesConfig());
+        await using var _b = b;
+        runner.Reply = c => Framed(c, Head(GoodProc.Skip(1).ToArray()));
+        Assert.Equal(ErrorCodes.ResponseRejected, (await b.CallAsync("ssh_system_resources", """{"connection":"box"}""")).Error!.Code);
+        runner.Reply = c => Framed(c, Head([.. GoodProc, GoodProc[1]]));
+        Assert.Equal(ErrorCodes.ResponseRejected, (await b.CallAsync("ssh_system_resources", """{"connection":"box"}""")).Error!.Code);
+        runner.Reply = c => InnerOf(c).Contains("/usr/bin/head", StringComparison.Ordinal) ? Framed(c, Head(GoodProc)) : Framed(c, "", rc: 1, stderr: "df: invalid option -- 'T'");
+        var r = await b.CallAsync("ssh_system_resources", """{"connection":"box"}""");
+        Assert.True(r.Ok, r.Error?.Code);
+        Assert.Equal(0, r.Result!.Value.GetProperty("data").GetProperty("result").GetProperty("disks").GetArrayLength());
+    }
+
     // ---------------------------------------------------------------- hostile words
 
     public static TheoryData<string> Hostile =>
