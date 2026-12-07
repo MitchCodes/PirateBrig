@@ -164,14 +164,21 @@ The 0.5 documents (ADR 047, the tool catalog and CONNECTIONS) said `ssh_permissi
 - **The riskiest part:** all five file verbs through a shell, on an unconfined account. It was built to the owner's decision and tested on a synthetic tree; it has the weaknesses ADR 048 lists, which the reviewed helper does not.
 - **CI.** The runners have no WSL, so the WSL tests skip there.
 
+## csh and tcsh login shells (pfSense, FreeBSD)
+
+Added under ADR 050 on 2026-12-07 (version 0.8) after the owner's pfSense router failed the connection test: its accounts get `tcsh`, and the broker quotes for a POSIX shell.
+
+- **Built and tested:** the broker asks the host which family the login shell is (one fixed line, kept ten minutes per endpoint, asked again by every Test). A POSIX shell is sent the same bytes as before. A csh-family shell is sent `exec /bin/sh -c 'eval "$(printf "...")"'` with the command spelled in letters, digits and octal escapes, for `exec`, the typed-operation frame and the Test. Any other shell is refused before a command is sent. The Test reports `shell`, and the portal shows it as "Login shell". Tested with a recording runner (what is sent, what is refused, the cache) and with real `dash` and `bash` in WSL (the probe; hostile words, exit status and the frame through the csh line as a POSIX shell reads it).
+- **Not verified:** a real `tcsh` or `csh`. WSL on this PC has neither, so the two tests that run the line through one are skipped; they run on a machine where `tcsh` or `csh` is installed in WSL Ubuntu. No pfSense or FreeBSD host was contacted by the broker. The typed sections (systemd, Docker, Kubernetes, files, system resources) use Linux programs and are not expected to work there; `exec` with allow and deny rules is.
+
 ## Test results
 
-Last run 2026-12-07 (`scripts/test.ps1`), Debug build, Windows 10 Pro 19045, .NET SDK 10.0.402, after the Discord approval options (ADR 049) and the sudo wording fix. WSL was available; the Docker engine was down on this PC, so the 4 Docker tests were skipped.
+Last run 2026-12-07 (`scripts/test.ps1`), Debug build, Windows 10 Pro 19045, .NET SDK 10.0.402, after csh and tcsh login shells (ADR 050). WSL was available; the Docker engine was down on this PC, so the 4 Docker tests were skipped, and WSL has no `tcsh` or `csh`, so the 2 tests that run a real one were skipped.
 
 | Suite | Tests | Result |
 |---|---|---|
 | PirateBrig.UnitTests | 261 | all passed |
-| PirateBrig.IntegrationTests | 922 | 918 passed, 4 skipped (Docker engine unavailable), none failed |
+| PirateBrig.IntegrationTests | 935 | 929 passed, 6 skipped (4 Docker engine unavailable, 2 no tcsh or csh in WSL), none failed |
 | PirateBrig.SecurityTests | 121 | all passed |
 | Portal front end (vitest) | 143 | all passed |
 

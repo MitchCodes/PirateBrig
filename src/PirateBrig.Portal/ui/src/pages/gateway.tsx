@@ -1,7 +1,7 @@
 // Connections of every type: the list, the guided setup, and the page for one connection with its permissions.
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  browser, del, describe, get, post, slug, remaining, when, oauthRedirectUri, ID_PATTERN, EMPTY_SSH, needsHostKeyConfirmation, sshConfig, sshFormFrom, demoConfig, demoFormFrom, TEMPORARY_CHOICES,
+  browser, del, describe, get, post, slug, remaining, when, oauthRedirectUri, ID_PATTERN, EMPTY_SSH, needsHostKeyConfirmation, sshConfig, sshFormFrom, demoConfig, demoFormFrom, TEMPORARY_CHOICES, LOGIN_SHELL_WORDS,
   type ConnectorInfo, type GatewayConnection, type GatewayTest, type GrantRow, type Principal, type RuleCheckResult, type SshForm, type DemoForm, type OAuthReturn,
 } from "../api";
 import { FORMS, configFromValues, defaultValues, missing, secretFromValues, valuesFromConfig } from "../forms";
@@ -239,6 +239,7 @@ export function GatewayConnectionPage({ id, go, startTab }: { id: string; go: Go
                 <li className={result.ok ? "done" : "failed"}><Icon name={result.ok ? "check" : "alert"} size={16} /> <strong>{result.ok ? "Works" : "Does not work"}</strong> <span>{result.reason ?? result.detail ?? ""}</span></li>
                 {result.hostKey && <li className={result.hostKey === "verified" ? "done" : result.hostKey === "failed" ? "failed" : ""}><Icon name="check" size={16} /> <strong>Host key</strong> <span>{result.hostKey}</span></li>}
                 {result.quoting && <li className={result.quoting === "exact" ? "done" : "failed"}><Icon name="check" size={16} /> <strong>Quoting</strong> <span>{result.quoting === "exact" ? "the login shell returns every test word unchanged" : result.quoting}</span></li>}
+                {result.shell && <li className={result.shell === "unknown" ? "failed" : "done"}><Icon name={result.shell === "unknown" ? "alert" : "check"} size={16} /> <strong>Login shell</strong> <span>{LOGIN_SHELL_WORDS[result.shell]}</span></li>}
                 {result.helperReviewed && <li className={result.helperReviewed === "matches" ? "done" : "failed"}><Icon name="check" size={16} /> <strong>Helper</strong> <span>{result.helperReviewed === "matches" ? "the reviewed helper" : result.helperReviewed === "older" ? "an older helper than this broker expects" : result.helperReviewed === "differs" ? "not the reviewed helper" : "not confirmed"}</span></li>}
                 {result.framing && <li className={result.framing === "ok" ? "done" : "failed"}><Icon name="check" size={16} /> <strong>Command frame</strong> <span>{result.framing === "ok" ? "answers come back in the expected frame" : "the answer could not be read back"}</span></li>}
                 {result.shellTools && result.shellTools.missing.length > 0 && <li className="failed"><Icon name="alert" size={16} /> <strong>Programs</strong> <span>not found on the host: {result.shellTools.missing.join(", ")}</span></li>}

@@ -428,11 +428,12 @@ describe("the Host setup tab", () => {
   });
 
   it("shows what a test of the login shell found, in words, and names the programs the host lacks", async () => {
-    mockApi({ ...shellRoutes(), "POST /gateway/connections/box/test": () => ({ ok: false, reachable: true, hostKey: "verified", authenticated: true, quoting: "exact", framing: "ok", shellNoise: true, shellTools: { missing: ["/usr/bin/df"] }, typedOperations: "not_ready", reason: "these programs were not found on the host: /usr/bin/df." }) });
+    mockApi({ ...shellRoutes(), "POST /gateway/connections/box/test": () => ({ ok: false, reachable: true, hostKey: "verified", authenticated: true, quoting: "exact", shell: "csh", framing: "ok", shellNoise: true, shellTools: { missing: ["/usr/bin/df"] }, typedOperations: "not_ready", reason: "these programs were not found on the host: /usr/bin/df." }) });
     page(<GatewayConnectionPage id="box" go={vi.fn()} />);
     fireEvent.click(await screen.findByRole("tab", { name: "Host setup" }));
     fireEvent.click(await screen.findByRole("button", { name: /Test now/ }));
     expect(await screen.findByText(/not found: \/usr\/bin\/df/)).toBeTruthy();
+    expect(screen.getByText(/csh or tcsh; commands are handed to \/bin\/sh/)).toBeTruthy();
     expect(screen.getByText(/Password accepted/)).toBeTruthy();
     expect(screen.getByText(/answers come back in the frame PirateBrig expects/)).toBeTruthy();
     expect(screen.getByText(/start-up files print text before each command/)).toBeTruthy();

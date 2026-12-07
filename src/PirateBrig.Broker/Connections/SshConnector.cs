@@ -280,7 +280,9 @@ public sealed partial class SshConnector(ISshCommandRunner runner) : IConnector,
         var timeout = TimeSpan.FromSeconds(Math.Min(a.TimeoutSeconds ?? c.TimeoutSeconds, 600));
         if (c.Mode == "strict") return await ExecuteStrictAsync(a, c, endpoint, timeout, ctx, ct).ConfigureAwait(false);
         var text = a.Shell is not null ? SshCommandRules.RenderRaw(a.Shell) : SshCommandRules.Render(a.Argv ?? throw ToolException.Invalid("argv"));
-        var result = await runner.RunAsync(endpoint, ctx.Secret ?? throw new ToolException(ErrorCodes.CredentialUnavailable), text, timeout, c.MaxOutputBytes, ct).ConfigureAwait(false);
+        // The text is quoted for a POSIX shell. On a host whose login shell is csh or tcsh it is handed to /bin/sh, so the same text is what runs (ADR 050).
+        var shell = await ShellOfAsync(endpoint, ctx, ct).ConfigureAwait(false);
+        var result = await runner.RunAsync(endpoint, ctx.Secret ?? throw new ToolException(ErrorCodes.CredentialUnavailable), SshLoginShell.Wrap(shell, text), timeout, c.MaxOutputBytes, ct).ConfigureAwait(false);
         var (so, cutOut) = ApiClient.Fit(result.Stdout); var (se, cutErr) = ApiClient.Fit(result.Stderr); return new { exitStatus = result.ExitStatus, stdout = so, stderr = se, truncated = result.Truncated || cutOut || cutErr };
     }
 
@@ -341,20 +343,26 @@ public sealed partial class SshConnector(ISshCommandRunner runner) : IConnector,
         {
             if (c.Mode == "strict") return await TestStrictAsync(c, endpoint, probeWord[0], ctx, ct).ConfigureAwait(false);
             if (c.ViaShell is { Count: > 0 }) return await TestShellAsync(c, endpoint, probeWord[0], ctx, ct).ConfigureAwait(false);
-            var text = SshCommandRules.Render(["printf", "%s", probeWord[0]]);
+            // Which family the login shell is, asked afresh for every test, then a hostile word sent the way a command would be.
+            var shell = await ProbeShellAsync(endpoint, ctx, ct).ConfigureAwait(false);
+            if (shell is not LoginShell family)
+                return new { ok = false, reachable = true, hostKey = "verified", authenticated = true, quoting = "failed", shell = ShellName(null), reason = (string?)UnknownShellReason };
+            var text = SshLoginShell.Wrap(family, SshCommandRules.Render(["printf", "%s", probeWord[0]]));
             var r = await runner.RunAsync(endpoint, ctx.Secret ?? throw new ToolException(ErrorCodes.CredentialUnavailable), text, TimeSpan.FromSeconds(15), 4096, ct).ConfigureAwait(false);
             var quoting = r.ExitStatus == 0 && r.Stdout == probeWord[0];
             return new
             {
-                ok = quoting, reachable = true, hostKey = "verified", authenticated = true, quoting = quoting ? "exact" : "failed",
-                reason = quoting ? null : "the login shell did not return a test word unchanged, so quoting cannot be relied on (a non-POSIX shell such as fish or csh?). Do not switch this connection on.",
+                ok = quoting, reachable = true, hostKey = "verified", authenticated = true, quoting = quoting ? "exact" : "failed", shell = ShellName(family),
+                reason = quoting ? null : QuotingFailedReason,
             };
         }
         catch (ToolException e) when (e.Code is ErrorCodes.TrustFailure or ErrorCodes.CredentialUnavailable or ErrorCodes.TargetUnavailable or ErrorCodes.Timeout)
         {
-            return new { ok = false, reachable = e.Code != ErrorCodes.TargetUnavailable, hostKey = e.Code == ErrorCodes.TrustFailure ? "failed" : "unknown", authenticated = e.Code == ErrorCodes.CredentialUnavailable ? (bool?)false : null, quoting = "unknown", reason = e.Code };
+            return new { ok = false, reachable = e.Code != ErrorCodes.TargetUnavailable, hostKey = e.Code == ErrorCodes.TrustFailure ? "failed" : "unknown", authenticated = e.Code == ErrorCodes.CredentialUnavailable ? (bool?)false : null, quoting = "unknown", shell = (string?)null, reason = (string?)e.Code };
         }
     }
+
+    private const string QuotingFailedReason = "the login shell did not return a test word unchanged, so quoting cannot be relied on (start-up files that print text, or no /bin/sh with printf on the host?). Do not switch this connection on.";
 
     private async Task<object> TestStrictAsync(Config c, SshEndpoint endpoint, string probe, ConnectorContext ctx, CancellationToken ct)
     {
@@ -482,7 +490,7 @@ public sealed partial class SshConnector(ISshCommandRunner runner) : IConnector,
         {
             howToSend = c.Mode == "strict"
                 ? "Send argv: the full path of the program first, then each argument as a separate word. No shell is involved, so pipes, redirection, globs and substitution do not exist."
-                : "Send argv: the program and each argument as separate words. Words are quoted exactly, so pipes, redirection, globs and substitution do not work.",
+                : "Send argv: the program and each argument as separate words. Words are quoted exactly, so pipes, redirection, globs and substitution do not work. On a host whose login shell is csh or tcsh the command is run by /bin/sh.",
             mode = c.Mode,
             typedOperationsVia = c.Mode == "strict" ? "the reviewed helper" : c.ViaShell is { Count: > 0 } ? "fixed commands through the login shell: " + string.Join(", ", c.ViaShell) : null,
             allowed = c.Allow ?? [], denied = c.Deny ?? [],

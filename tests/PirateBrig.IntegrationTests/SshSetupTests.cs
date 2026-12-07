@@ -14,7 +14,7 @@ internal sealed class SecretCapturingRunner : ISshCommandRunner
     public Task<SshCommandResult> RunAsync(SshEndpoint endpoint, byte[] secret, string commandText, TimeSpan timeout, int maxBytes, CancellationToken ct)
     {
         Secret = secret.ToArray();
-        return Task.FromResult(new SshCommandResult(0, "", "", false));
+        return Task.FromResult(new SshCommandResult(0, SshLoginShell.PosixAnswer(commandText), "", false));
     }
 }
 

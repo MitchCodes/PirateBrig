@@ -271,6 +271,14 @@ export type GatewayTest = {
   helper?: string | null; helperReviewed?: "matches" | "differs" | "older" | "unknown"; helperDigest?: string | null; expectedHelperDigest?: string; expectedHelperVersion?: string; typedOperations?: "ready" | "not_ready" | null;
   /** A connection whose typed actions go through the account's login shell: whether the marker framing works, whether the start-up files print anything, and which programs the host lacks. */
   framing?: "ok" | "failed"; shellNoise?: boolean | null; shellTools?: { missing: string[] } | null;
+  /** SSH without the helper: the family of the account's login shell, which decides how a command is sent (ADR 050). */
+  shell?: "posix" | "csh" | "unknown" | null;
+};
+/** The login shell's family, in words. */
+export const LOGIN_SHELL_WORDS: Record<"posix" | "csh" | "unknown", string> = {
+  posix: "a POSIX shell (sh, bash, zsh); commands are sent as they are",
+  csh: "csh or tcsh; commands are handed to /bin/sh, so they run as on any other host",
+  unknown: "not one PirateBrig can quote for (fish?); no command is sent to it",
 };
 export type PublicKey = { algorithm: string; authorizedKey: string; fingerprint: string };
 export type SshSetupInfo = {

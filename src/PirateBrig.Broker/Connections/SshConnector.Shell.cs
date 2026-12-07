@@ -101,7 +101,8 @@ public sealed partial class SshConnector
     private async Task<CommandOutput> RunFramedAsync(Config c, SshEndpoint endpoint, ConnectorContext ctx, IReadOnlyList<string> inner, TimeSpan timeout, bool mutation, CancellationToken ct)
     {
         var nonce = ShellFrame.NewNonce();
-        var text = ShellFrame.Render(nonce, inner);
+        // Asked before anything is sent, so a failure here is known to have changed nothing.
+        var text = SshLoginShell.Wrap(await ShellOfAsync(endpoint, ctx, ct).ConfigureAwait(false), ShellFrame.Render(nonce, inner));
         SshCommandResult r;
         try { r = await runner.RunAsync(endpoint, ctx.Secret ?? throw new ToolException(ErrorCodes.CredentialUnavailable), text, timeout + TimeSpan.FromSeconds(5), c.MaxOutputBytes + 4096, ct).ConfigureAwait(false); }
         catch (ToolException e) when (mutation && e.Code is ErrorCodes.Timeout or ErrorCodes.TargetUnavailable) { throw new ToolException(ErrorCodes.OutcomeUnknown); }

@@ -8,15 +8,23 @@ using PirateBrig.Tests;
 
 namespace PirateBrig.IntegrationTests;
 
-/// <summary>Records what would run and answers like a POSIX shell that quotes correctly.</summary>
+/// <summary>Records what would run and answers like a POSIX shell that quotes correctly. The line that asks which shell it is (ADR 050) is answered and counted, not recorded.</summary>
 internal sealed class RecordingRunner : ISshCommandRunner
 {
     public List<string> Commands { get; } = [];
     public string Stdout { get; set; } = "";
     public Func<string, SshCommandResult>? Reply { get; set; }
+    /// <summary>What the host prints for the line that asks which shell it is. A POSIX shell's answer when not set.</summary>
+    public Func<string, string>? ShellAnswer { get; set; }
+    public int Probes;
 
     public Task<SshCommandResult> RunAsync(SshEndpoint endpoint, byte[] secret, string commandText, TimeSpan timeout, int maxBytes, CancellationToken ct)
     {
+        if (SshLoginShell.IsProbe(commandText))
+        {
+            Interlocked.Increment(ref Probes);
+            return Task.FromResult(new SshCommandResult(0, (ShellAnswer ?? SshLoginShell.PosixAnswer)(commandText), "", false));
+        }
         lock (Commands) Commands.Add(commandText);
         return Task.FromResult(Reply?.Invoke(commandText) ?? new SshCommandResult(0, Stdout, "", false));
     }

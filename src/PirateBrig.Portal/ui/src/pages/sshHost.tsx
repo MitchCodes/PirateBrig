@@ -1,7 +1,7 @@
 // The settings of an SSH connection and its Host setup tab: what the broker may look at and change on a Linux host, and the text the
 // owner's own AI agent follows to set the host up (ADR 043 to 047). The broker checks every setting again; nothing here is a boundary.
 import { useState, type ReactNode } from "react";
-import { FINGERPRINT, post, sshConfig, sshFormFrom, type GatewayConnection, type GatewayTest, type ProbeResult, type SshForm, type SshSetupInfo } from "../api";
+import { LOGIN_SHELL_WORDS, FINGERPRINT, post, sshConfig, sshFormFrom, type GatewayConnection, type GatewayTest, type ProbeResult, type SshForm, type SshSetupInfo } from "../api";
 import {
   CLASS_TITLES, LIMITS, VERB_NAMES, allowViaShell, classOn, classTouched, containerProblem, namespaceProblem, pathProblem, programProblem, summaryOf, typedOn, withoutClass,
   type Mode, type ScopedFour, type ShellClass, type SshAccess, type Verb, type Verbs, type FileEntry,
@@ -438,9 +438,10 @@ export function HostSetup({ connection, config, result, onTest, onChanged }: { c
             <Item ok={hostOk} label="Host">{hostOk ? "reachable, host key matches" : (result.reason ?? "not reached")}</Item>
             <Item ok={!!result.authenticated} label={password ? "Password accepted" : "Key accepted"}>{result.authenticated ? "yes" : password ? "no: the account's password on the host is not the one stored here" : "no: the public key below is not installed yet"}</Item>
             {helper && s.helper && <Item ok={reviewed === "matches"} label="Helper">{reviewed === "matches" ? `the reviewed helper (${s.helper.version})` : HELPER_WORDS[reviewed ?? "unknown"]}</Item>}
+            {!helper && result.shell && <Item ok={result.shell !== "unknown"} label="Login shell">{LOGIN_SHELL_WORDS[result.shell]}</Item>}
             {shell && (
               <>
-                <Item ok={result.quoting === "exact"} label="Quoting">{result.quoting === "exact" ? "the login shell returns a test word unchanged" : "the login shell changed a test word, so it cannot be relied on (a shell that is not POSIX, such as fish?)"}</Item>
+                <Item ok={result.quoting === "exact"} label="Quoting">{result.quoting === "exact" ? "a test word reaches a program on the host unchanged" : "a test word came back changed, so quoting cannot be relied on"}</Item>
                 <Item ok={result.framing === "ok"} label="Command frame">{result.framing === "ok" ? "answers come back in the frame PirateBrig expects" : "the answer could not be read back; typed actions cannot be used"}</Item>
                 {result.shellNoise && <li className="done"><Icon name="alert" size={16} /> <strong>Start-up output</strong> <span>the account's start-up files print text before each command. PirateBrig ignores it, but a quieter account is safer.</span></li>}
                 {result.shellTools && <Item ok={result.shellTools.missing.length === 0} label="Programs">{result.shellTools.missing.length === 0 ? "all that your settings need are on the host" : "not found: " + result.shellTools.missing.join(", ")}</Item>}

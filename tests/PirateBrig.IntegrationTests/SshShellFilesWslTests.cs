@@ -26,7 +26,7 @@ public class SshShellFilesWslTests
 
         public async Task<SshCommandResult> RunAsync(SshEndpoint endpoint, byte[] secret, string commandText, TimeSpan timeout, int maxBytes, CancellationToken ct)
         {
-            Commands.Add(commandText);
+            if (!SshLoginShell.IsProbe(commandText)) Commands.Add(commandText);
             if (commandText.Contains("/usr/bin/getent passwd brig", StringComparison.Ordinal))
             {
                 var n = Regex.Match(commandText, "' ([0-9a-f]{32}) ").Groups[1].Value;

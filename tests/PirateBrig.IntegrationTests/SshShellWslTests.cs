@@ -24,7 +24,8 @@ internal sealed class WslShellRunner : ISshCommandRunner
         var so = p.StandardOutput.ReadToEndAsync(ct); var se = p.StandardError.ReadToEndAsync(ct);
         await p.WaitForExitAsync(ct);
         var (stdout, stderr) = (( await so).Replace("\0", ""), (await se).Replace("\0", ""));
-        Calls.Add((commandText, stdout, stderr));
+        // The line that asks which shell this is (ADR 050) goes through the real shell too; it is not one of the calls a test counts.
+        if (!SshLoginShell.IsProbe(commandText)) Calls.Add((commandText, stdout, stderr));
         return new SshCommandResult(p.ExitCode, stdout, stderr, false);
     }
 }
