@@ -111,3 +111,7 @@ docker compose down                            # keeps the volumes
 ## What is verified
 
 See STATUS.md for the exact checks run and their results.
+
+### Health-check diagnostics
+
+Failed checks print a fixed phase, reason and elapsed milliseconds, never response bodies or credentials. Reasons distinguish portal connection failures, the four-second portal deadline, non-200 HTTP status, unexpected auth-state responses, an unreachable broker and gateway connection failures. Gateway TCP checks have a separate half-second deadline; the total remains below the five-second probe limit. Healthy checks taking at least one second report `healthy_slow`. This improves diagnosis; it does not fix intermittent broker responsiveness. Run `python3 scripts/test-healthcheck.py` for disposable loopback fixtures.

@@ -128,3 +128,7 @@ These can be answered without sharing passwords, keys or tokens. Work completed 
 Reviewed coverage against all brief sections and reconciled these design hazards: account entitlement versus protocol support; project context versus identity; same-user secrets/approvals; Docker socket privilege; backup verification as a job rather than a cheap read; exact plans versus mutable deployment inputs; client timeout versus durable execution; target locks versus external writers; application rollback versus data restore; redaction claims versus unknown-secret risk.
 
 Remaining work is explicitly the unexecuted compatibility/security spikes and user decisions above, not undisclosed implementation. No production scaffolding, dependencies or live infrastructure actions were performed.
+
+### Container health-check diagnostics (owner request, 2026-12-06)
+
+Keep existing readiness semantics and five-second probe budget. Bound the entire portal transaction and gateway connect; report only fixed failure reasons, numeric HTTP status and elapsed time. Do not log response bodies or credentials. Add synthetic failure/timeout tests to Linux CI. No authentication or broker authorization behavior changes.
