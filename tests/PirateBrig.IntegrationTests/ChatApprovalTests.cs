@@ -35,8 +35,8 @@ public class ChatApprovalTests
     private static Task<IpcResponse> SetSlack(TestBroker b, string[]? approvers = null, string maxRisk = "write", bool enabled = true, string? appToken = null, string? botToken = null) =>
         b.AdminCallAsync("admin.chat.set", new { kind = "slack", enabled, botToken = botToken ?? FakeSlack.BotToken, appToken = appToken ?? FakeSlack.AppToken, channel = SlackChannel, approvers = approvers ?? [SlackApprover], maxRisk });
 
-    private static Task<IpcResponse> SetDiscord(TestBroker b, string[]? approvers = null, string maxRisk = "write", bool enabled = true, string? botToken = null) =>
-        b.AdminCallAsync("admin.chat.set", new { kind = "discord", enabled, botToken = botToken ?? FakeDiscord.BotToken, channel = DiscordChannel, approvers = approvers ?? [DiscordApprover], maxRisk });
+    private static Task<IpcResponse> SetDiscord(TestBroker b, string[]? approvers = null, string maxRisk = "write", bool enabled = true, string? botToken = null, bool standing = false) =>
+        b.AdminCallAsync("admin.chat.set", new { kind = "discord", enabled, botToken = botToken ?? FakeDiscord.BotToken, channel = DiscordChannel, approvers = approvers ?? [DiscordApprover], maxRisk, standing });
 
     private static async Task<JsonElement> Channel(TestBroker b, string kind)
     {
@@ -77,7 +77,15 @@ public class ChatApprovalTests
     private static bool SlackHasButtons(Recorded post) => post.Body.GetProperty("blocks").EnumerateArray().Any(x => x.GetProperty("type").GetString() == "actions");
 
     private static string DiscordCustomId(Recorded post, string action) =>
-        post.Body.GetProperty("components")[0].GetProperty("components").EnumerateArray().Select(c => c.GetProperty("custom_id").GetString()!).Single(v => v.EndsWith(":" + action, StringComparison.Ordinal));
+        post.Body.GetProperty("components").EnumerateArray().SelectMany(r => r.GetProperty("components").EnumerateArray()).Select(c => c.GetProperty("custom_id").GetString()!).Single(v => v.EndsWith(":" + action, StringComparison.Ordinal));
+
+    /// <summary>Every button of a Discord post, across its lines: custom id and label.</summary>
+    private static List<(string CustomId, string Label)> DiscordButtons(Recorded post) =>
+        post.Body.TryGetProperty("components", out var rows)
+            ? rows.EnumerateArray().SelectMany(r => r.GetProperty("components").EnumerateArray()).Select(c => (c.GetProperty("custom_id").GetString()!, c.GetProperty("label").GetString()!)).ToList()
+            : [];
+
+    private static string[] DiscordActions(Recorded post) => DiscordButtons(post).Select(x => x.CustomId[(x.CustomId.LastIndexOf(':') + 1)..]).ToArray();
 
     private static ChatEndpoints Endpoints(FakeSlack? slack, FakeDiscord? discord) => new(slack?.ApiBase ?? "http://127.0.0.1:1/api", discord?.ApiBase ?? "http://127.0.0.1:1/api/v10", AllowLocalWebSockets: true);
 
@@ -317,13 +325,15 @@ public class ChatApprovalTests
         Assert.Equal(ErrorCodes.InvalidArgument, await Code(good with { appToken = "xoxb-0000000000-wrong-kind" }));
         Assert.Equal(ErrorCodes.InvalidArgument, await Code(good with { channel = "general" }));
         Assert.Equal(ErrorCodes.InvalidArgument, await Code(good with { approvers = new[] { "@alice" } }));
-        Assert.Equal(ErrorCodes.InvalidArgument, await Code(good with { maxRisk = "destructive" }));
-        Assert.Equal(ErrorCodes.InvalidArgument, await Code(good with { maxRisk = "unbounded" }));
+        Assert.Equal(ErrorCodes.InvalidArgument, await Code(good with { maxRisk = "everything" }));
+
         Assert.Equal(ErrorCodes.InvalidArgument, await Code(new { kind = "slack", enabled = false, botToken = FakeSlack.BotToken, channel = SlackChannel, approvers = new[] { SlackApprover } })); // no app token
         Assert.Equal(ErrorCodes.InvalidArgument, await Code(new { kind = "discord", enabled = false, botToken = FakeDiscord.BotToken, appToken = FakeSlack.AppToken, channel = DiscordChannel, approvers = new[] { DiscordApprover } }));
         Assert.Equal(ErrorCodes.InvalidArgument, await Code(new { kind = "discord", enabled = false, botToken = FakeDiscord.BotToken, channel = "general", approvers = new[] { DiscordApprover } }));
         Assert.Equal(ErrorCodes.InvalidArgument, await Code(new { kind = "slack", enabled = false, surprise = true }));
         Assert.Null(await Code(good));
+        Assert.Null(await Code(good with { maxRisk = "destructive" }));
+        Assert.Null(await Code(good with { maxRisk = "unbounded" }));
         Assert.Null(await Code(new { kind = "discord", enabled = false, botToken = FakeDiscord.BotToken, channel = DiscordChannel, approvers = new[] { DiscordApprover } }));
     }
 
@@ -443,6 +453,120 @@ public class ChatApprovalTests
         await Refused(DiscordApprover, DiscordChannel, $"pb1:{parts[1]}:{new string('f', 32)}:{parts[3]}:a", "no longer valid");
         await Refused(DiscordApprover, DiscordChannel, $"pb1:{parts[1]}:{parts[2]}:{new string('f', 16)}:a", "no longer valid");
         Assert.Equal(seen, b.AuditRows().Count(r => r.Record.Tool == "chat.approval.refused" && r.Record.Authorization == "denied"));
+    }
+
+    [Theory]
+    [InlineData("write", false)]
+    [InlineData("destructive", true)]
+    [InlineData("unbounded", true)]
+    public async Task Discord_a_destructive_request_has_buttons_only_when_the_owner_raised_the_cap_and_then_the_text_shows_the_whole_request(string cap, bool buttons)
+    {
+        await using var discord = await FakeDiscord.StartAsync();
+        await using var b = await ArrangeAsync(Endpoints(null, discord));
+        Assert.True((await SetDiscord(b, maxRisk: cap)).Ok);
+        Assert.True(await WaitForState(b, "discord", "connected"));
+
+        var id = (await Agent_(b, "demo_delete", new { connection = Store, key = "alpha" })).GetProperty("requestId").GetString()!;
+        Assert.True(await Fake.Eventually(() => discord.To("/messages").Any()));
+        var post = discord.To("/messages").Single();
+        var content = post.Body.GetProperty("content").GetString()!;
+        if (!buttons)
+        {
+            Assert.Empty(DiscordButtons(post));
+            Assert.Contains("portal", content);
+            Assert.DoesNotContain("exact request", content);
+            return;
+        }
+        Assert.Equal(["a", "d"], DiscordActions(post));
+        // The whole stored request is in the text, so the person decides on what will run.
+        Assert.Contains("The exact request that will run", content);
+        Assert.Contains("{\"key\":\"alpha\"}", content);
+        await discord.PressAsync(DiscordApprover, DiscordChannel, DiscordCustomId(post, "a"));
+        Assert.True(await Fake.Eventually(() => discord.To("/callback").Any()));
+        var decided = await Approval(b, id);
+        Assert.Equal("approved", State(decided));
+        Assert.Equal("once", decided.GetProperty("decision").GetString());
+        Assert.Equal("discord:" + DiscordApprover, decided.GetProperty("decidedBy").GetString());
+    }
+
+    [Fact]
+    public void The_exact_request_shown_in_chat_is_escaped_so_what_is_read_is_what_runs_and_anything_else_is_left_to_the_portal()
+    {
+        var redactor = new Redactor();
+        // Plain request: shown as one line.
+        Assert.Equal("{\"path\":\"/srv/app/a.txt\",\"mode\":\"0644\"}", ChatModule.ExactText("{\"path\":\"/srv/app/a.txt\",\"mode\":\"0644\"}", 800, redactor));
+        // A backtick, a right-to-left override, an accented letter and a line break all come out as escapes, so nothing can close the code block or reorder the text.
+        var shown = ChatModule.ExactText("""{"v":"a`b\u202Ec\u00e9\nx"}""", 800, redactor)!;
+        Assert.Equal("""{"v":"a\u0060b\u202Ec\u00E9\nx"}""", shown);
+        Assert.All(shown, ch => Assert.InRange(ch, ' ', '~'));
+        Assert.DoesNotContain('`', shown);
+        // Too long for the message, not JSON, or empty: nothing is shown, so no buttons.
+        Assert.Null(ChatModule.ExactText("{\"v\":\"" + new string('x', 900) + "\"}", 800, redactor));
+        Assert.Null(ChatModule.ExactText("{\"v\":\"x\"}", 150, redactor));
+        Assert.Null(ChatModule.ExactText("not json", 800, redactor));
+        // A value the redactor knows is a secret is never sent to the chat service.
+        redactor.RegisterSecret("tok-0123456789-secret");
+        Assert.Null(ChatModule.ExactText("{\"v\":\"tok-0123456789-secret\"}", 800, redactor));
+    }
+
+    [Fact]
+    public async Task Discord_lasting_choices_appear_only_when_switched_on_and_each_does_what_the_portal_does()
+    {
+        await using var discord = await FakeDiscord.StartAsync();
+        await using var b = await ArrangeAsync(Endpoints(null, discord));
+        Assert.True((await SetDiscord(b)).Ok);
+        Assert.True(await WaitForState(b, "discord", "connected"));
+
+        // Off by default: approve once and deny only.
+        var plain = await RequestWrite(b, "alpha", "one");
+        Assert.True(await Fake.Eventually(() => discord.To("/messages").Any()));
+        Assert.Equal(["a", "d"], DiscordActions(discord.To("/messages").Single()));
+        // A forged press of a lasting button is refused and decides nothing.
+        var parts = DiscordCustomId(discord.To("/messages").Single(), "a").Split(':');
+        await discord.PressAsync(DiscordApprover, DiscordChannel, $"{parts[0]}:{parts[1]}:{parts[2]}:{parts[3]}:h24");
+        Assert.True(await Fake.Eventually(() => discord.To("/callback").Any()));
+        Assert.Contains("only approves once or denies", discord.To("/callback").Last().Body.GetProperty("data").GetProperty("content").GetString());
+        Assert.Equal("pending", State(await Approval(b, plain)));
+
+        Assert.True((await SetDiscord(b, standing: true)).Ok);
+        Assert.True(await WaitForState(b, "discord", "connected"));
+        Assert.True((await Channel(b, "discord")).GetProperty("standing").GetBoolean());
+        discord.Calls.Clear();
+
+        var hours = await RequestWrite(b, "alpha", "two");
+        Assert.True(await Fake.Eventually(() => discord.To("/messages").Any()));
+        var post = discord.To("/messages").Single();
+        Assert.Equal(["a", "d", "r", "h1", "h4", "h24"], DiscordActions(post));
+        Assert.Equal(2, post.Body.GetProperty("components").GetArrayLength());
+        Assert.Contains("grey buttons last", post.Body.GetProperty("content").GetString());
+        await discord.PressAsync(DiscordApprover, DiscordChannel, DiscordCustomId(post, "h4"));
+        Assert.True(await Fake.Eventually(() => discord.To("/callback").Any()));
+        Assert.Contains("approved for 4 h", discord.To("/callback").Last().Body.GetProperty("data").GetProperty("content").GetString(), StringComparison.OrdinalIgnoreCase);
+        var decided = await Approval(b, hours);
+        Assert.Equal("hours", decided.GetProperty("decision").GetString());
+        Assert.Equal(4, decided.GetProperty("hours").GetInt32());
+        // The hour grant is real: this agent now runs any write on the connection without asking.
+        Assert.Equal("done", (await Agent_(b, "demo_write", new { connection = Store, key = "alpha", value = "three" })).GetProperty("status").GetString());
+
+        Assert.Contains(b.AuditRows(), r => r.Record.Tool == "chat.approval.approve" && r.Record.Summary!.Contains("approved for 4 h", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Discord_always_allow_exactly_this_decides_with_the_remember_scope()
+    {
+        await using var discord = await FakeDiscord.StartAsync();
+        await using var b = await ArrangeAsync(Endpoints(null, discord));
+        Assert.True((await SetDiscord(b, standing: true)).Ok);
+        Assert.True(await WaitForState(b, "discord", "connected"));
+
+        var id = await RequestWrite(b, "alpha", "one");
+        Assert.True(await Fake.Eventually(() => discord.To("/messages").Any()));
+        var post = discord.To("/messages").Single();
+        await discord.PressAsync(DiscordApprover, DiscordChannel, DiscordCustomId(post, "r"));
+        Assert.True(await Fake.Eventually(() => discord.To("/callback").Any()));
+        Assert.Equal("remember", (await Approval(b, id)).GetProperty("decision").GetString());
+        Assert.Contains("approved and remembered", discord.To("/callback").Single().Body.GetProperty("data").GetProperty("content").GetString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("done", (await Agent_(b, "approval_wait", new { requestId = id, timeoutSeconds = 5 })).GetProperty("status").GetString());
     }
 
     [Fact]

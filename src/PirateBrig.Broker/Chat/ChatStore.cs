@@ -9,10 +9,10 @@ using PirateBrig.Core;
 namespace PirateBrig.Broker.Chat;
 
 /// <summary>What the portal may see about a chat channel: never a token.</summary>
-public sealed record ChatSettings(string Kind, bool Enabled, long Revision, string Channel, IReadOnlyList<string> Approvers, string MaxRisk, bool HasBotToken, bool HasAppToken, DateTimeOffset UpdatedAt);
+public sealed record ChatSettings(string Kind, bool Enabled, long Revision, string Channel, IReadOnlyList<string> Approvers, string MaxRisk, bool HasBotToken, bool HasAppToken, DateTimeOffset UpdatedAt, bool Standing = false);
 
-/// <summary>The sealed content of a channel's row, including tokens. Never leaves the broker.</summary>
-internal sealed record ChatConfig(string BotToken, string? AppToken, string Channel, IReadOnlyList<string> Approvers, string MaxRisk);
+/// <summary>The sealed content of a channel's row, including tokens. Never leaves the broker. <c>Standing</c> lets the channel also offer the portal's lasting choices (Discord only); a row stored before it existed reads as false.</summary>
+internal sealed record ChatConfig(string BotToken, string? AppToken, string Channel, IReadOnlyList<string> Approvers, string MaxRisk, bool Standing = false);
 
 /// <summary>
 /// Slack and Discord approval channels (ADR 031). Like a connection, the bot tokens, the channel and the approver list are
@@ -21,8 +21,8 @@ internal sealed record ChatConfig(string BotToken, string? AppToken, string Chan
 public sealed class ChatStore(Database database, ISecretProtector protector, Redactor redactor, TimeProvider clock)
 {
     public static readonly IReadOnlyList<string> Kinds = ["slack", "discord"];
-    /// <summary>The highest risk a chat decision may cover. Destructive and unbounded operations are decided in the portal, where the digest is typed.</summary>
-    public static readonly IReadOnlyList<string> Risks = ["read", "write"];
+    /// <summary>The highest risk a chat decision may cover (ADR 049). "write" is the default; "destructive" and "unbounded" are the owner's choice per channel, and then the message must show the whole request.</summary>
+    public static readonly IReadOnlyList<string> Risks = ["read", "write", "destructive", "unbounded"];
     public const int MaxApprovers = 50;
 
     private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(50);
@@ -76,7 +76,7 @@ public sealed class ChatStore(Database database, ISecretProtector protector, Red
         var row = ReadRow(kind);
         if (row is null) return null;
         var c = LoadConfig(kind) ?? throw new ToolException(ErrorCodes.CredentialUnavailable);
-        return new ChatSettings(kind, row.Enabled, row.Revision, c.Channel, c.Approvers, c.MaxRisk, c.BotToken.Length > 0, !string.IsNullOrEmpty(c.AppToken), row.UpdatedAt);
+        return new ChatSettings(kind, row.Enabled, row.Revision, c.Channel, c.Approvers, c.MaxRisk, c.BotToken.Length > 0, !string.IsNullOrEmpty(c.AppToken), row.UpdatedAt, c.Standing);
     }
 
     public IReadOnlyList<ChatSettings> List()
@@ -106,7 +106,7 @@ public sealed class ChatStore(Database database, ISecretProtector protector, Red
     }
 
     /// <summary>Input from the administrator. A null token on an existing channel keeps the stored one.</summary>
-    internal sealed record Input(bool Enabled, string? BotToken, string? AppToken, string Channel, IReadOnlyList<string>? Approvers, string? MaxRisk);
+    internal sealed record Input(bool Enabled, string? BotToken, string? AppToken, string Channel, IReadOnlyList<string>? Approvers, string? MaxRisk, bool? Standing = null);
 
     /// <summary>Validates and stores a channel. <paramref name="isAnotherSecret"/> refuses a token that a connection already holds.</summary>
     internal ChatSettings Save(string kind, Input input, Func<string, bool> isAnotherSecret)
@@ -129,7 +129,9 @@ public sealed class ChatStore(Database database, ISecretProtector protector, Red
         // One token must not both decide approvals and be usable by an agent through a connection.
         if (isAnotherSecret(bot!) || (app is not null && isAnotherSecret(app))) throw ToolException.Invalid("botToken");
 
-        var config = new ChatConfig(bot!, slack ? app : null, input.Channel!, approvers, risk);
+        // Lasting choices (always allow this, allow for some hours) are offered in Discord only; Slack keeps approve once and deny.
+        var standing = !slack && (input.Standing ?? existing?.Standing ?? false);
+        var config = new ChatConfig(bot!, slack ? app : null, input.Channel!, approvers, risk, standing);
         var payload = JsonSerializer.SerializeToUtf8Bytes(config, StrictJson.Output);
         var now = clock.GetUtcNow().Iso();
         database.Write(db => db.Exec(

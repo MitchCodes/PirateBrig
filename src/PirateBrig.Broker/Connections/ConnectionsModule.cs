@@ -883,6 +883,18 @@ public sealed class ConnectionsModule
     public object Decide(string id, bool approve, string scope, int? hours, string? digest, string decidedBy, string? approverIdentity) =>
         Decide(new DecideArgs(id, approve, scope, hours, digest), decidedBy, approverIdentity);
 
+    /// <summary>
+    /// The lasting choices the portal offers for a stored request: false for both when the connection's settings say every request is reviewed, and
+    /// "remember" only where the connector can turn this operation into a rule. Chat asks the same question the portal does.
+    /// </summary>
+    internal (bool Review, bool Remember) StandingOptionsFor(ApprovalRecord r)
+    {
+        var connection = Connections.Get(r.ConnectionId);
+        if (connection is null) return (false, false);
+        var review = IsReview(connection, r);
+        return (review, !review && Registry.Find(connection.Type) is IRememberable rem && rem.CanRemember(r.Operation));
+    }
+
     /// <summary>Whether the connection's settings, as they are now, say this stored request must be reviewed one at a time.</summary>
     private bool IsReview(ConnectionRecord connection, ApprovalRecord r)
     {

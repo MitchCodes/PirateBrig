@@ -228,6 +228,19 @@ public class SshShellTests
     }
 
     [Theory]
+    [InlineData("sudo: interactive authentication is required")]
+    [InlineData("sudo: a terminal is required to read the password; either use the -S option to read from standard input or configure an askpass helper")]
+    [InlineData("sudo: no tty present and no askpass program specified")]
+    public async Task Every_wording_sudo_uses_for_a_missing_sudoers_line_gives_the_same_closed_answer_for_a_read_too(string stderr)
+    {
+        var (b, runner) = await ArrangeAsync(Config(docker: AllDocker));
+        await using var _b = b;
+        runner.Reply = c => Framed(c, "", rc: 1, stderr: stderr);
+        var r = await b.CallAsync("ssh_docker_read", """{"connection":"box","action":"list_containers"}""");
+        Assert.Equal(ErrorCodes.PreconditionFailed, r.Error!.Code);
+    }
+
+    [Theory]
     [InlineData("target_unavailable")]
     [InlineData("timeout")]
     public async Task When_a_change_may_have_run_the_answer_is_outcome_unknown_and_it_is_not_sent_again(string thrown)

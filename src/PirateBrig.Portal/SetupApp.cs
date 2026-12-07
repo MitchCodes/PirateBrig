@@ -111,7 +111,7 @@ public sealed record CheckRequest(string Operation, JsonElement Arguments);
 public sealed record NewGrantRequest(string PrincipalId, string ConnectionId, string Operation, string Mode, bool AllowAll = false, bool RawShell = false, double? Hours = null, string Note = "");
 public sealed record OAuthStartRequest(string Id);
 public sealed record OAuthCompleteRequest(string State, string Code);
-public sealed record ChatChannelRequest(bool Enabled, string Channel, string? BotToken = null, string? AppToken = null, IReadOnlyList<string>? Approvers = null, string? MaxRisk = null);
+public sealed record ChatChannelRequest(bool Enabled, string Channel, string? BotToken = null, string? AppToken = null, IReadOnlyList<string>? Approvers = null, string? MaxRisk = null, bool? Standing = null);
 public sealed record DecideRequest(bool Approve, string Scope = "once", int? Hours = null, string? Digest = null, System.Text.Json.JsonElement? Pattern = null);
 public sealed record EnrollRequest(string Name, int? ExpiresInDays = null);
 public sealed record EmergencyRequest(bool Engaged);
@@ -346,7 +346,7 @@ public static class SetupApp
 
         // ---- Slack and Discord as places to approve (ADR 031). Bot tokens travel to the broker once and are never returned.
         api.MapGet("/chat", (CancellationToken ct) => broker.CallAsync("admin.chat.get", new { }, ct));
-        api.MapPost("/chat/{kind}", (string kind, ChatChannelRequest r, CancellationToken ct) => broker.CallAsync("admin.chat.set", new { kind, enabled = r.Enabled, channel = r.Channel, botToken = r.BotToken, appToken = r.AppToken, approvers = r.Approvers, maxRisk = r.MaxRisk }, ct));
+        api.MapPost("/chat/{kind}", (string kind, ChatChannelRequest r, CancellationToken ct) => broker.CallAsync("admin.chat.set", new { kind, enabled = r.Enabled, channel = r.Channel, botToken = r.BotToken, appToken = r.AppToken, approvers = r.Approvers, maxRisk = r.MaxRisk, standing = r.Standing }, ct));
         api.MapDelete("/chat/{kind}", (string kind, CancellationToken ct) => broker.CallAsync("admin.chat.remove", new { kind }, ct));
         api.MapPost("/chat/{kind}/test", (string kind, CancellationToken ct) => broker.CallAsync("admin.chat.test", new { kind }, ct));
 

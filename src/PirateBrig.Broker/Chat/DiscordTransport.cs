@@ -72,10 +72,16 @@ internal sealed class DiscordTransport(ChatConfig config, ChatEndpoints endpoint
         };
         if (message.Buttons.Count > 0)
         {
-            var row = new JsonArray();
-            foreach (var b in message.Buttons)
-                row.Add(new JsonObject { ["type"] = 2, ["style"] = b.Danger ? 4 : 3, ["label"] = b.Label, ["custom_id"] = message.Value + ":" + b.Action });
-            payload["components"] = new JsonArray { new JsonObject { ["type"] = 1, ["components"] = row } };
+            // Discord allows five buttons on a line and five lines; the broker never posts more than two lines of four.
+            var lines = new JsonArray();
+            foreach (var group in message.Buttons.GroupBy(b => b.Row).OrderBy(g => g.Key).Take(5))
+            {
+                var row = new JsonArray();
+                foreach (var b in group.Take(5))
+                    row.Add(new JsonObject { ["type"] = 2, ["style"] = b.Danger ? 4 : b.Quiet ? 2 : 3, ["label"] = Truncate(b.Label, 80), ["custom_id"] = message.Value + ":" + b.Action });
+                lines.Add(new JsonObject { ["type"] = 1, ["components"] = row });
+            }
+            payload["components"] = lines;
         }
         using var doc = await CallAsync(HttpMethod.Post, "/channels/" + config.Channel + "/messages", payload, ct).ConfigureAwait(false);
         var id = ChatWire.Str(doc.RootElement, "id");
@@ -233,7 +239,7 @@ internal sealed class DiscordTransport(ChatConfig config, ChatEndpoints endpoint
             var cut = customId.LastIndexOf(':');
             if (cut < 0) return;
             var action = customId[(cut + 1)..];
-            if (action is not ("a" or "d")) return;
+            if (!ChatActions.All.Contains(action)) return;
 
             var result = await onPress(new ChatPress(user, channel, action, customId[..cut])).ConfigureAwait(false);
             // Type 7 rewrites the message and drops the buttons; type 4 with flag 64 is a reply only the presser sees.

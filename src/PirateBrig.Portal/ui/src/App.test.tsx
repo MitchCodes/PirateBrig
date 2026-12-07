@@ -838,6 +838,25 @@ describe("approval channels", () => {
     expect((screen.getByLabelText("Slack bot token") as HTMLInputElement).type).toBe("password");
   });
 
+  it("lets the owner raise what Discord may decide and switch on the lasting buttons, and Slack never offers them", async () => {
+    const discord = { kind: "discord", configured: true, enabled: true, channel: "123456789012345678", approvers: ["987654321098765432"], maxRisk: "write", standing: false, hasBotToken: true, state: "connected" };
+    const calls = mockApi({
+      "GET /chat": () => ({ channels: [unset[0], discord] }),
+      "POST /chat/discord": () => ({ channel: discord }),
+    });
+    page(<ChatChannelsPage />);
+    const cap = (await screen.findByLabelText("Discord risk cap")) as HTMLSelectElement;
+    expect(Array.from(cap.options).map(o => o.value)).toEqual(["read", "write", "destructive", "unbounded"]);
+    // The lasting choices belong to Discord only.
+    expect(screen.getAllByText(/Also offer the lasting choices/)).toHaveLength(1);
+    fireEvent.change(cap, { target: { value: "unbounded" } });
+    expect(screen.getByText(/text is sent to Discord/)).toBeTruthy();
+    fireEvent.click(screen.getByLabelText(/Also offer the lasting choices/));
+    fireEvent.click(screen.getAllByRole("button", { name: "Save" })[1]);
+    await waitFor(() => expect(calls.some(c => c.key === "POST /chat/discord")).toBe(true));
+    expect(calls.find(c => c.key === "POST /chat/discord")!.body).toMatchObject({ maxRisk: "unbounded", standing: true, botToken: null });
+  });
+
   it("shows the connection state, keeps stored tokens on edit, reports a failed test as a code and asks before removing", async () => {
     const slack = { kind: "slack", configured: true, enabled: true, channel: "C0CHANNEL1", approvers: ["U0APPROVER1"], maxRisk: "read", hasBotToken: true, hasAppToken: true, state: "failed", lastError: "invalid_auth" };
     const calls = mockApi({

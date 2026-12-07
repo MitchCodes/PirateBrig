@@ -28,7 +28,8 @@ public sealed partial class SshConnector
         if (via.Contains("docker"))
         {
             list.Add(SshAccessRules.Program_(c.Programs, "docker"));
-            sudo |= all || c.Docker?.Update is not null || c.Docker?.Write is not null || c.Docker?.Delete is not null;
+            // Every Docker command, reads included, runs as "sudo -n docker ...": the account is not in the docker group.
+            sudo = true;
         }
         if (via.Contains("kubernetes")) list.AddRange(["/usr/bin/getent", SshAccessRules.Program_(c.Programs, "kubectl")]);
         if (via.Contains("files")) list.AddRange(["/usr/bin/getent", "/usr/bin/realpath", .. FileTools]);

@@ -114,10 +114,17 @@ public sealed partial class SshConnector
         if (parsed.Status == 124) throw new ToolException(mutation ? ErrorCodes.OutcomeUnknown : ErrorCodes.Timeout);
         // The shell answers 126 or 127 when the program could not be run at all.
         if (parsed.Status is 126 or 127 && string.IsNullOrWhiteSpace(parsed.Stdout)) throw new ToolException(ErrorCodes.PreconditionFailed, "program");
-        // sudo -n fails at once when the account would be asked for a password: the host has no matching sudoers line.
-        if (parsed.Status != 0 && inner.Count > 1 && inner.Contains("-n") && parsed.Stderr.Contains("a password is required", StringComparison.Ordinal)) throw new ToolException(ErrorCodes.PreconditionFailed, "sudo");
+        // sudo -n fails at once when the account would be asked for a password: the host has no matching sudoers line. Older sudo says "a password is
+        // required", sudo 1.9.16 and later say "interactive authentication is required"; without a terminal it can also say it has none to ask on.
+        if (parsed.Status != 0 && inner.Count > 1 && inner.Contains("-n") && SudoWantsPassword(parsed.Stderr)) throw new ToolException(ErrorCodes.PreconditionFailed, "sudo");
         return new CommandOutput(parsed.Status, parsed.Stdout, parsed.Stderr, parsed.Truncated);
     }
+
+    private static bool SudoWantsPassword(string stderr) =>
+        stderr.Contains("a password is required", StringComparison.Ordinal)
+        || stderr.Contains("interactive authentication is required", StringComparison.Ordinal)
+        || stderr.Contains("a terminal is required", StringComparison.Ordinal)
+        || stderr.Contains("no tty present", StringComparison.Ordinal);
 
     /// <summary>One argument list of a typed plan, through the login shell: a clean environment, the connection's time limit, and the account's own kubeconfig for kubectl.</summary>
     private async Task<CommandOutput> RunShellArgvAsync(Config c, SshEndpoint endpoint, ConnectorContext ctx, ArgvPlan plan, TimeSpan timeout, bool mutation, CancellationToken ct)

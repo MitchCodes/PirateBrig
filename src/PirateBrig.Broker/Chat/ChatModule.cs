@@ -14,9 +14,11 @@ namespace PirateBrig.Broker.Chat;
 ///  - the channel is switched on and the press came from the configured channel;
 ///  - the person's chat user id is on that channel's approver list (an empty list means nobody may approve from chat);
 ///  - the button's request id, nonce and digest prefix match the stored request, which is still pending;
-///  - the request's risk is within the channel's cap, which is never above "write": destructive and unbounded operations
-///    are decided in the portal, where the digest is typed;
-///  - the decision is "approve once" or "deny". Chat cannot remember a rule or open a time window.
+///  - the request's risk is within the channel's cap. The cap is "write" unless the owner raised it for this channel (ADR 049); above
+///    "write" a request is only given buttons when the message shows the whole request, exactly, and the button stands for that digest;
+///  - the decision is "approve once" or "deny". Only a Discord channel the owner switched to "lasting choices" also offers
+///    "always allow exactly this" and "allow anything on this connection for 1, 4 or 24 hours", under the same limits as the portal
+///    (never for a connection set to Review). A pattern rule needs the portal's word editor and is never offered in chat.
 /// The decision then goes through the same <see cref="ConnectionsModule.Decide(string, bool, string, int?, string?, string, string?)"/>
 /// as the portal, so single use, expiry, revision drift and the emergency stop apply unchanged. Nothing an agent sends reaches
 /// this class: the only input is a press arriving on a socket the broker opened with its own bot token.
@@ -127,7 +129,7 @@ public sealed class ChatModule : IApprovalNotifier, IAsyncDisposable
 
     // ---------------------------------------------------------------- announcing requests
 
-    private static int Cap(ChatSettings s) => s.MaxRisk == "read" ? (int)Risk.Read : (int)Risk.Write;
+    private static int Cap(ChatSettings s) => s.MaxRisk switch { "read" => (int)Risk.Read, "destructive" => (int)Risk.Destructive, "unbounded" => (int)Risk.Unbounded, _ => (int)Risk.Write };
 
     public async Task NotifyAsync(ApprovalRecord request, ConnectionRecord connection, CancellationToken ct)
     {
@@ -142,10 +144,8 @@ public sealed class ChatModule : IApprovalNotifier, IAsyncDisposable
             try
             {
                 var nonce = _connections.Approvals.Nonce(request.Id);
-                var canDecide = settings.Approvers.Count > 0 && nonce is not null && request.Risk <= Cap(settings);
-                var value = canDecide ? $"pb1:{request.Id}:{nonce}:{DigestPrefix(request.Digest)}" : "";
-                IReadOnlyList<ChatButton> buttons = canDecide ? [new ChatButton("Approve once", "a", false), new ChatButton("Deny", "d", true)] : [];
-                var reference = await transport.PostAsync(new ChatMessage(Describe(settings.Kind, request, connection, canDecide), value, buttons), ct).ConfigureAwait(false);
+                var message = Compose(settings, request, connection, nonce);
+                var reference = await transport.PostAsync(message, ct).ConfigureAwait(false);
                 _posted[key] = reference ?? "";
             }
             catch (Exception e) when (e is not OperationCanceledException)
@@ -158,10 +158,69 @@ public sealed class ChatModule : IApprovalNotifier, IAsyncDisposable
 
     private static string DigestPrefix(string digest) => digest.StartsWith("sha256:", StringComparison.Ordinal) ? digest[7..Math.Min(digest.Length, 23)] : digest[..Math.Min(digest.Length, 16)];
 
-    /// <summary>The text people decide on. The summary and the reason are agent-influenced, so they are cleaned, and on Discord (which renders markdown) shown as code.</summary>
-    private string Describe(string kind, ApprovalRecord r, ConnectionRecord connection, bool canDecide)
+    /// <summary>
+    /// What is posted for a request: its description and the buttons that fit. Above "write" the buttons are only there when the exact
+    /// request is part of the text; a request that is too long, or that is not plain text, is left for the portal.
+    /// </summary>
+    private ChatMessage Compose(ChatSettings settings, ApprovalRecord request, ConnectionRecord connection, string? nonce)
     {
-        string Safe(string s, int max) => TextSanitizer.Clean(s, max).Replace('`', '\'');
+        var limit = settings.Kind == "discord" ? 1900 : 2900;
+        var canDecide = settings.Approvers.Count > 0 && nonce is not null && request.Risk <= Cap(settings);
+        string? exact = null;
+        var note = canDecide ? "Only people on the approver list can use the buttons." : "Decide this one in the PirateBrig portal.";
+        if (canDecide && request.Risk >= (int)Risk.Destructive)
+        {
+            // Room for the rest of the text is worked out from a draft without the request; the margin covers the heading and fences around it and the note about lasting buttons, because the service cuts the text at the limit.
+            var draft = Describe(settings.Kind, request, connection, null, note);
+            exact = ExactRequest(request, limit - draft.Length - 340);
+            if (exact is null) { canDecide = false; note = "This request is too long to show in full here, so it has to be decided in the PirateBrig portal."; }
+        }
+        var text = Describe(settings.Kind, request, connection, exact, note);
+        if (!canDecide) return new ChatMessage(text, "", []);
+
+        var buttons = new List<ChatButton> { new("Approve once", ChatActions.Once, false), new("Deny", ChatActions.Deny, true) };
+        if (settings.Kind == "discord" && settings.Standing)
+        {
+            var (review, remember) = _connections.StandingOptionsFor(request);
+            if (remember) buttons.Add(new("Always allow exactly this", ChatActions.Remember, false, Quiet: true));
+            if (!review)
+            {
+                buttons.Add(new("Allow anything on this connection for 1 h", ChatActions.Hours1, false, Quiet: true, Row: 1));
+                buttons.Add(new("4 h", ChatActions.Hours4, false, Quiet: true, Row: 1));
+                buttons.Add(new("24 h", ChatActions.Hours24, false, Quiet: true, Row: 1));
+                text += "\nThe grey buttons last: \"always allow exactly this\" adds a rule to the connection, and the hour buttons let this agent do anything on this connection for that long.";
+            }
+        }
+        return new ChatMessage(text, $"pb1:{request.Id}:{nonce}:{DigestPrefix(request.Digest)}", buttons);
+    }
+
+    /// <summary>
+    /// The stored arguments as one line of JSON in which every character that is not plain printable ASCII is written as an escape, so
+    /// nothing hides in what is shown and nothing can close the code block around it. Null when it does not fit, holds something the
+    /// redactor would mask, or cannot be read: the person then decides in the portal.
+    /// </summary>
+    private string? ExactRequest(ApprovalRecord request, int room)
+    {
+        try { return ExactText(_connections.Approvals.LoadArgs(request.Id).GetRawText(), room, _rt.Redactor); }
+        catch (Exception e) when (e is ToolException or CryptographicException) { return null; }
+    }
+
+    internal static string? ExactText(string json, int room, Redactor redactor)
+    {
+        if (room < 200) return null;
+        try
+        {
+            var text = System.Text.Json.Nodes.JsonNode.Parse(json)?.ToJsonString() ?? "";
+            if (text.Length == 0 || text.Length > room || text.Any(ch => ch < ' ' || ch > '~' || ch == '`')) return null;
+            return redactor.Redact(text).Count == 0 ? text : null;
+        }
+        catch (System.Text.Json.JsonException) { return null; }
+    }
+
+    /// <summary>The text people decide on. The summary and the reason are agent-influenced, so they are cleaned, and on Discord (which renders markdown) shown as code.</summary>
+    private static string Describe(string kind, ApprovalRecord r, ConnectionRecord connection, string? exact, string note)
+    {
+        static string Safe(string s, int max) => TextSanitizer.Clean(s, max).Replace('`', '\'');
         var quoted = kind == "discord";
         string Show(string s) => quoted ? "```\n" + s + "\n```" : s;
         var sb = new StringBuilder();
@@ -169,8 +228,9 @@ public sealed class ChatModule : IApprovalNotifier, IAsyncDisposable
         sb.Append(Show(Safe(r.Summary, 600))).Append('\n');
         sb.Append("Connection: ").Append(Safe(connection.Name, 80)).Append(" (").Append(Safe(connection.Id, 80)).Append(")\n");
         sb.Append("Reason given: ").Append(Show(Safe(r.Reason, 300))).Append('\n');
+        if (exact is not null) sb.Append("The exact request that will run (not shortened, non-ASCII characters shown as \\u escapes):\n").Append(Show(exact)).Append('\n');
         sb.Append("Request ").Append(r.Id).Append(" · digest ").Append(DigestPrefix(r.Digest)).Append(" · expires ").Append(r.ExpiresAt.UtcDateTime.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture)).Append(" UTC\n");
-        sb.Append(canDecide ? "Only people on the approver list can use the buttons." : "Decide this one in the PirateBrig portal.");
+        sb.Append(note);
         return sb.ToString();
     }
 
@@ -217,7 +277,7 @@ public sealed class ChatModule : IApprovalNotifier, IAsyncDisposable
 
         // pb1:<request id>:<nonce>:<digest prefix>
         var parts = press.Value.Split(':');
-        if (parts.Length != 4 || parts[0] != "pb1" || press.Action is not ("a" or "d")) return Refuse(kind, press, null, "bad_button", "This button is not valid.");
+        if (parts.Length != 4 || parts[0] != "pb1" || !ChatActions.All.Contains(press.Action)) return Refuse(kind, press, null, "bad_button", "This button is not valid.");
         var request = _connections.Approvals.Get(parts[1]);
         var nonce = request is null ? null : _connections.Approvals.Nonce(request.Id);
         if (request is null || nonce is null
@@ -227,12 +287,16 @@ public sealed class ChatModule : IApprovalNotifier, IAsyncDisposable
         if (request.State != "pending") return Refuse(kind, press, request, "not_pending", request.State == "expired" ? "This request has expired." : "This request has already been decided.");
         if (request.Risk > Cap(settings)) return Refuse(kind, press, request, "risk_too_high", "This one has to be decided in the PirateBrig portal.");
 
-        var approve = press.Action == "a";
+        var approve = press.Action != ChatActions.Deny;
+        var standing = press.Action is ChatActions.Remember or ChatActions.Hours1 or ChatActions.Hours4 or ChatActions.Hours24;
+        if (standing && !(kind == "discord" && settings.Standing)) return Refuse(kind, press, request, "standing_off", "This channel only approves once or denies. Use the portal for the other choices.");
+        var scope = press.Action == ChatActions.Remember ? "remember" : ChatActions.HoursOf(press.Action) is not null ? "hours" : "once";
+        var hours = ChatActions.HoursOf(press.Action);
         var by = kind + ":" + TextSanitizer.Clean(press.UserId, 40);
         try
         {
-            // No digest is passed: requests above the cap never get here, and a button value was already checked against the stored one.
-            _connections.Decide(request.Id, approve, "once", null, null, by, approverIdentity: null);
+            // The button was posted for this stored request, and for a destructive or unbounded one only after the whole request was shown, so the stored digest stands for what the person read.
+            _connections.Decide(request.Id, approve, scope, hours, approve && request.Risk >= (int)Risk.Destructive ? request.Digest : null, by, approverIdentity: null);
         }
         catch (ToolException e)
         {
@@ -242,28 +306,28 @@ public sealed class ChatModule : IApprovalNotifier, IAsyncDisposable
                 ErrorCodes.StateDrift => "The connection changed after the request, so it was cancelled. The agent has to ask again.",
                 ErrorCodes.PolicyDenied => "Approvals are paused right now.",
                 ErrorCodes.PreconditionFailed => "This request has already been decided.",
+                ErrorCodes.InvalidArgument => "That choice is not available for this request any more (the connection may be set to Review). Use Approve once or the portal.",
                 _ => "The decision could not be recorded.",
             });
         }
-        Audit(approve ? "chat.approval.approve" : "chat.approval.deny", "allowed", approve ? "approved" : "denied", null, request, $"{(approve ? "approved once" : "denied")} by {by}");
+        var done = !approve ? "denied" : scope == "remember" ? "approved and remembered" : scope == "hours" ? $"approved for {hours} h" : "approved once";
+        Audit(approve ? "chat.approval.approve" : "chat.approval.deny", "allowed", approve ? "approved" : "denied", null, request, $"{done} by {by}");
         var when = _rt.Clock.GetUtcNow().UtcDateTime.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture);
-        return new PressResult(approve
-            ? $"Approved once by {by} at {when} UTC: {TextSanitizer.Clean(request.Summary, 300).Replace('`', '\'')}"
-            : $"Denied by {by} at {when} UTC: {TextSanitizer.Clean(request.Summary, 300).Replace('`', '\'')}", true);
+        return new PressResult($"{char.ToUpperInvariant(done[0])}{done[1..]} by {by} at {when} UTC: {TextSanitizer.Clean(request.Summary, 300).Replace('`', '\'')}", true);
     }
 
     // ---------------------------------------------------------------- administration
 
     private sealed record KindArg(string Kind);
     // Tokens, approvers and the risk cap may be left out when editing an existing channel: what is stored is kept.
-    private sealed record SetArgs(string Kind, bool Enabled, string Channel, string? BotToken = null, string? AppToken = null, IReadOnlyList<string>? Approvers = null, string? MaxRisk = null);
+    private sealed record SetArgs(string Kind, bool Enabled, string Channel, string? BotToken = null, string? AppToken = null, IReadOnlyList<string>? Approvers = null, string? MaxRisk = null, bool? Standing = null);
 
     private object View(string kind)
     {
         var s = Store.Get(kind);
-        if (s is null) return new { kind, configured = false, enabled = false, state = "off", approvers = Array.Empty<string>(), maxRisk = "write" };
+        if (s is null) return new { kind, configured = false, enabled = false, state = "off", approvers = Array.Empty<string>(), maxRisk = "write", standing = false };
         var t = Running(kind);
-        return new { kind, configured = true, s.Enabled, s.Channel, s.Approvers, s.MaxRisk, s.HasBotToken, s.HasAppToken, s.Revision, s.UpdatedAt, state = t?.State ?? "off", lastError = t?.LastError };
+        return new { kind, configured = true, s.Enabled, s.Channel, s.Approvers, s.MaxRisk, s.Standing, s.HasBotToken, s.HasAppToken, s.Revision, s.UpdatedAt, state = t?.State ?? "off", lastError = t?.LastError };
     }
 
     private void RegisterAdmin()
@@ -273,7 +337,7 @@ public sealed class ChatModule : IApprovalNotifier, IAsyncDisposable
         {
             var a = StrictJson.Read<SetArgs>(p, "params");
             Check.OneOf(a.Kind, "kind", ChatStore.Kinds);
-            Store.Save(a.Kind, new ChatStore.Input(a.Enabled, a.BotToken, a.AppToken, a.Channel, a.Approvers, a.MaxRisk), _connections.Connections.AnySecretContains);
+            Store.Save(a.Kind, new ChatStore.Input(a.Enabled, a.BotToken, a.AppToken, a.Channel, a.Approvers, a.MaxRisk, a.Standing), _connections.Connections.AnySecretContains);
             await ReconfigureAsync(a.Kind).ConfigureAwait(false);
             return new { channel = View(a.Kind) };
         });

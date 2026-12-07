@@ -9,8 +9,16 @@ namespace PirateBrig.Broker.Chat;
 public sealed record ChatEndpoints(string SlackApi = "https://slack.com/api", string DiscordApi = "https://discord.com/api/v10", bool AllowLocalWebSockets = false);
 
 /// <param name="Value">Opaque text the broker put on the button: request id, nonce and digest prefix.</param>
-/// <param name="Action">"a" approve once, "d" deny.</param>
+/// <param name="Action">One of <see cref="ChatActions.All"/>.</param>
 internal sealed record ChatPress(string UserId, string ChannelId, string Action, string Value);
+
+/// <summary>The decisions a button can carry. Slack only ever carries "a" and "d"; the others are Discord's.</summary>
+internal static class ChatActions
+{
+    public const string Once = "a", Deny = "d", Remember = "r", Hours1 = "h1", Hours4 = "h4", Hours24 = "h24";
+    public static readonly IReadOnlyList<string> All = [Once, Deny, Remember, Hours1, Hours4, Hours24];
+    public static int? HoursOf(string action) => action switch { Hours1 => 1, Hours4 => 4, Hours24 => 24, _ => null };
+}
 
 /// <param name="Text">Shown to the person who pressed.</param>
 /// <param name="Final">True when a decision was recorded: the original message is rewritten without buttons. False is a private refusal.</param>
@@ -18,7 +26,9 @@ internal sealed record PressResult(string Text, bool Final);
 
 internal delegate Task<PressResult> PressHandler(ChatPress press);
 
-internal sealed record ChatButton(string Label, string Action, bool Danger);
+/// <param name="Quiet">A lasting choice, drawn plain so it is not mistaken for the ordinary approval.</param>
+/// <param name="Row">Which line of buttons it sits on (Discord).</param>
+internal sealed record ChatButton(string Label, string Action, bool Danger, bool Quiet = false, int Row = 0);
 
 /// <param name="Value">The button value (no meaning to the chat service); empty when there are no buttons.</param>
 internal sealed record ChatMessage(string Text, string Value, IReadOnlyList<ChatButton> Buttons);

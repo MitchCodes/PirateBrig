@@ -238,7 +238,7 @@ export type GrantRow = {
   startsAt: string; expiresAt?: string | null; createdAt: string; note: string; revokedAt?: string | null; active: boolean;
 };
 export type ChatChannel = {
-  kind: "slack" | "discord"; configured: boolean; enabled: boolean; channel?: string; approvers: string[]; maxRisk: string;
+  kind: "slack" | "discord"; configured: boolean; enabled: boolean; channel?: string; approvers: string[]; maxRisk: string; standing?: boolean;
   hasBotToken?: boolean; hasAppToken?: boolean; state: string; lastError?: string | null;
 };
 export const CHAT_KINDS: Record<string, { title: string; channelHint: string; userHint: string; example: string }> = {

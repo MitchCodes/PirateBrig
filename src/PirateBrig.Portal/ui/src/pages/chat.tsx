@@ -14,11 +14,12 @@ function ChannelCard({ info, onChanged }: { info: ChatChannel; onChanged: () => 
   const [channel, setChannel] = useState(info.channel ?? "");
   const [approvers, setApprovers] = useState(info.approvers.join("\n"));
   const [maxRisk, setMaxRisk] = useState(info.maxRisk || "write");
+  const [standing, setStanding] = useState(info.standing ?? false);
   const [botToken, setBotToken] = useState("");
   const [appToken, setAppToken] = useState("");
   const [removing, setRemoving] = useState(false);
   const [tested, setTested] = useState<{ ok: boolean; detail: string } | null>(null);
-  useEffect(() => { setEnabled(info.enabled); setChannel(info.channel ?? ""); setApprovers(info.approvers.join("\n")); setMaxRisk(info.maxRisk || "write"); }, [info.enabled, info.channel, info.approvers.join("\n"), info.maxRisk]);
+  useEffect(() => { setEnabled(info.enabled); setChannel(info.channel ?? ""); setApprovers(info.approvers.join("\n")); setMaxRisk(info.maxRisk || "write"); setStanding(info.standing ?? false); }, [info.enabled, info.channel, info.approvers.join("\n"), info.maxRisk, info.standing]);
 
   const slack = info.kind === "slack";
   const needsTokens = !info.configured;
@@ -26,7 +27,7 @@ function ChannelCard({ info, onChanged }: { info: ChatChannel; onChanged: () => 
   const ready = channel.trim() !== "" && (!needsTokens || (botToken.trim() !== "" && (!slack || appToken.trim() !== "")));
 
   const save = () => act.run("Save " + meta.title, async () => {
-    const r = await post(`/chat/${info.kind}`, { enabled, channel: channel.trim(), botToken: botToken.trim() || null, appToken: appToken.trim() || null, approvers: list, maxRisk });
+    const r = await post(`/chat/${info.kind}`, { enabled, channel: channel.trim(), botToken: botToken.trim() || null, appToken: appToken.trim() || null, approvers: list, maxRisk, standing: slack ? false : standing });
     // The tokens are cleared from the page as soon as the broker has them.
     if (r.ok) { setBotToken(""); setAppToken(""); setTested(null); }
     return r;
@@ -49,16 +50,21 @@ function ChannelCard({ info, onChanged }: { info: ChatChannel; onChanged: () => 
         <Field label="Channel" hint={meta.channelHint}>
           <input aria-label={`${meta.title} channel`} spellCheck={false} value={channel} onChange={e => setChannel(e.target.value)} placeholder={meta.example} />
         </Field>
-        <Field label="What chat may decide" hint="Destructive and unbounded operations are always decided here in the portal, where you type the digest.">
+        <Field label="What chat may decide" hint={maxRisk === "destructive" || maxRisk === "unbounded" ? "Above reads and writes, a request only gets buttons when the whole request fits in the message. The message then shows it exactly, and that text is sent to " + meta.title + "." : "Anything above this is announced without buttons and decided here."}>
           <select aria-label={`${meta.title} risk cap`} value={maxRisk} onChange={e => setMaxRisk(e.target.value)}>
-            <option value="write">Reads and writes</option>
             <option value="read">Reads only</option>
+            <option value="write">Reads and writes</option>
+            <option value="destructive">Also changes that can destroy things (deleting files, removing containers)</option>
+            <option value="unbounded">Everything, including commands an agent types (ssh_exec)</option>
           </select>
         </Field>
       </div>
       <Field label="People who may approve" hint={meta.userHint + " Leave empty and requests are announced but nobody can approve from chat."}>
         <textarea aria-label={`${meta.title} approvers`} className="rules" rows={3} spellCheck={false} value={approvers} onChange={e => setApprovers(e.target.value)} placeholder="one ID per line" />
       </Field>
+      {!slack && (
+        <Check checked={standing} onChange={setStanding}>Also offer the lasting choices as buttons: always allow exactly this, and allow anything on the connection for 1, 4 or 24 hours (never for a connection set to Review)</Check>
+      )}
       <Check checked={enabled} onChange={setEnabled}>Switched on</Check>
       <div className="row">
         <button className="btn primary" disabled={act.busy || !ready} onClick={save}>Save</button>
@@ -86,7 +92,7 @@ export function ChatChannelsPage() {
       <PageHeader title="Approval channels" lead="Get agent requests in Slack or Discord and approve them with a button. The portal always works too."
         back={{ label: "Approvals", onClick: () => { location.hash = "#/approvals"; } }} />
       <Callout tone="info" title="How this stays safe">
-        Only the people you list can approve, and only from the channel you name. A button works once, for the exact request it was posted for, and is checked against the stored request. Chat can approve once or refuse; it cannot make a permanent rule or open a time window. The tokens are stored encrypted and must differ from any token an agent can use through a connection.
+        Only the people you list can approve, and only from the channel you name. A button works once, for the exact request it was posted for, and is checked against the stored request. Slack can approve once or refuse. Discord can also, if you switch it on, make a lasting rule or open a time window, as the portal does; a pattern rule always needs the portal. What chat may decide is yours to set for each channel, and the default stays at reads and writes. The tokens are stored encrypted and must differ from any token an agent can use through a connection.
       </Callout>
       {list.error && <Callout tone="danger">{list.error}</Callout>}
       {list.data.map(c => <ChannelCard key={c.kind + (c.configured ? "1" : "0")} info={c} onChanged={reload} />)}
