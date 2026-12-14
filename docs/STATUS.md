@@ -287,3 +287,8 @@ These are not things the agent should do, or can do, on its own. Until they are 
 - **SSH connections are not pooled.** Each call opens and closes a connection. That is simple and safe, and slower than the pooled design in ARCHITECTURE.md.
 - **A grant scoped to one child works for child-level tools only.** It lists and reads that workload or service and gives no host metrics, system logs or other children.
 - **Redaction is a tested containment contract, not a proof.** It removes registered secrets, common encodings of them, and common credential shapes. An unknown secret in free-form text can still pass.
+
+
+## Portal redesign — 2026-12-14
+
+The full portal uses a shared dark/light/system visual system and responsive grouped navigation. Connections have search/filter controls, categorized setup, staged SSH configuration with preserved host-key and access confirmations, clearer test evidence, and connection activity. Keyboard dialogs/tabs, field errors, navigation guards, and retry states were improved. No backend authorization or production deployment changed. Production frontend build passed; 152 frontend tests passed. An isolated browser audit rendered 184 synthetic states at six widths without page overflow or runtime exceptions. See [PORTAL_REDESIGN.md](PORTAL_REDESIGN.md) for exact scope, commands, screenshots, skill adaptations, and limitations. Commit-only delivery; no push.

@@ -94,6 +94,7 @@ describe("ListEditor and Disclosure", () => {
 async function openNewSsh() {
   page(<NewGatewayConnectionPage go={vi.fn()} />);
   fireEvent.click(await screen.findByRole("button", { name: /^SSH/ }));
+    fireEvent.click(screen.getByLabelText("Show all settings"));
   fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Box" } });
   fireEvent.change(screen.getByLabelText("IP address"), { target: { value: "192.0.2.20" } });
   fireEvent.change(screen.getByLabelText("User on the host"), { target: { value: "brig" } });
@@ -119,6 +120,7 @@ describe("a new SSH connection", () => {
     const calls = mockApi({ ...base, "POST /gateway/connections": () => ({ connection: { id: "box" } }) });
     page(<NewGatewayConnectionPage go={go} />);
     fireEvent.click(await screen.findByRole("button", { name: /^SSH/ }));
+    fireEvent.click(screen.getByLabelText("Show all settings"));
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Box" } });
     fireEvent.change(screen.getByLabelText("IP address"), { target: { value: "192.0.2.20" } });
     fireEvent.change(screen.getByLabelText("User on the host"), { target: { value: "brig" } });
@@ -166,6 +168,7 @@ describe("a new SSH connection", () => {
     const go = vi.fn();
     page(<NewGatewayConnectionPage go={go} />);
     fireEvent.click(await screen.findByRole("button", { name: /^SSH/ }));
+    fireEvent.click(screen.getByLabelText("Show all settings"));
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Box" } });
     fireEvent.change(screen.getByLabelText("IP address"), { target: { value: "192.0.2.20" } });
     fireEvent.change(screen.getByLabelText("User on the host"), { target: { value: "brig" } });
@@ -252,6 +255,7 @@ describe("a new SSH connection", () => {
     const go = vi.fn();
     page(<NewGatewayConnectionPage go={go} />);
     fireEvent.click(await screen.findByRole("button", { name: /^SSH/ }));
+    fireEvent.click(screen.getByLabelText("Show all settings"));
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Box" } });
     fireEvent.change(screen.getByLabelText("IP address"), { target: { value: "192.0.2.20" } });
     fireEvent.change(screen.getByLabelText("User on the host"), { target: { value: "brig" } });

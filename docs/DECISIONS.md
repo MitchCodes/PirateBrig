@@ -134,3 +134,8 @@ Remaining work is explicitly the unexecuted compatibility/security spikes and us
 ### Container health-check diagnostics (owner request, 2026-12-06)
 
 Keep existing readiness semantics and five-second probe budget. Bound the entire portal transaction and gateway connect; report only fixed failure reasons, numeric HTTP status and elapsed time. Do not log response bodies or credentials. Add synthetic failure/timeout tests to Linux CI. No authentication or broker authorization behavior changes.
+
+
+### Portal design system and guided connection setup (owner request, 2026-12-14)
+
+Apply design-taste-frontend to the full operational portal with the owner's explicit app adaptation: no marketing heroes, decorative scenes, or mandatory promotional animation. Keep React/TypeScript/Vite, existing hash routes, backend contracts, security boundaries, and exact approval semantics. Default to dark with light/system preferences; only appearance is stored locally. Use synthetic development-only previews for visual checks. Commit locally without pushing or deploying. Implementation and check evidence: [PORTAL_REDESIGN.md](PORTAL_REDESIGN.md).

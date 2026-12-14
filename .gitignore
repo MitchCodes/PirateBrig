@@ -33,3 +33,6 @@ ui/dist/
 .codex/
 .mcp.json
 .aspire/
+
+# Local frontend visual evidence and isolated browser profiles
+.taste-skill/

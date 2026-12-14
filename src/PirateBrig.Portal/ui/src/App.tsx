@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { ThemePicker } from "./theme";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { get, post, readOAuthReturn, setSessionEndedHandler, type AuthState, type BootstrapState, type BrokerStatus } from "./api";
-import { Badge, Icon, ToastHost, useRoute } from "./ui";
+import { Badge, Callout, Icon, ToastHost, useRoute } from "./ui";
 import { FirstRun, LoginPage, SetPasswordPage, StartPage, TamperBanner, TamperPanel } from "./pages/auth";
 import { OverviewPage } from "./pages/overview";
 import { ConnectionPage, ConnectionsPage, NewConnectionPage } from "./pages/connections";
@@ -43,8 +44,34 @@ function Shell() {
   const [auth, setAuth] = useState<AuthState | null>(null);
   const [status, setStatus] = useState<BrokerStatus | null>(null);
   const [ended, setEnded] = useState(false);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const [reviewing, setReviewing] = useState(false);
   const [menu, setMenu] = useState(false);
+  const navigation = useRef<HTMLElement>(null);
+  const [compact, setCompact] = useState(() => window.matchMedia?.("(max-width: 860px)").matches ?? false);
+  useEffect(() => {
+    const media = window.matchMedia?.("(max-width: 860px)");
+    const update = () => { setCompact(media?.matches ?? false); setMenu(false); };
+    media?.addEventListener("change", update);
+    return () => media?.removeEventListener("change", update);
+  }, []);
+  useEffect(() => {
+    if (!menu) return;
+    const trigger = document.activeElement as HTMLElement | null;
+    const root = navigation.current;
+    const items = () => Array.from(root?.querySelectorAll<HTMLElement>('button:not(:disabled), select, a[href]') ?? []);
+    items()[0]?.focus();
+    const keys = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { e.preventDefault(); setMenu(false); }
+      if (e.key === "Tab") {
+        const all = items(), first = all[0], last = all.at(-1);
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last?.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first?.focus(); }
+      }
+    };
+    root?.addEventListener("keydown", keys);
+    return () => { root?.removeEventListener("keydown", keys); trigger?.focus(); };
+  }, [menu]);
   // Google sends the browser to /oauth/callback with a one-time code. It is kept here, in memory, so a login in between does not lose it,
   // and removed from the address bar at once so it is not left in the history.
   const [oauth, setOauth] = useState(() => readOAuthReturn());
@@ -52,17 +79,20 @@ function Shell() {
 
   const refresh = useCallback(async () => {
     const a = await get<AuthState>("/auth/state");
-    const now = a.ok ? a.data : null;
+    if (!a.ok) { setRefreshError(a.error.message); return; }
+    const now = a.data;
     setAuth(now);
     const s = await get<BootstrapState>("/bootstrap/state");
-    setState(s.ok ? s.data : null);
+    if (!s.ok) { setRefreshError(s.error.message); return; }
+    setState(s.data);
+    setRefreshError(null);
     // These need a session; asking without one would only produce a refusal.
     const b = now?.authenticated ? await get<BrokerStatus>("/status") : null;
     setStatus(b?.ok ? b.data : null);
   }, []);
 
   useEffect(() => {
-    setSessionEndedHandler(() => { setEnded(true); void refresh(); });
+    setSessionEndedHandler(() => { setEnded(true); setAuth(a => a ? { ...a, authenticated: false } : a); void refresh(); });
     void refresh();
     return () => setSessionEndedHandler(null);
   }, [refresh]);
@@ -82,7 +112,7 @@ function Shell() {
     return () => clearInterval(timer);
   }, [authed, refresh]);
 
-  if (!state || !auth) return <div className="center"><p className="muted">Loading…</p></div>;
+  if (!state || !auth) return <div className="gate"><div className="center">{refreshError ? <Callout tone="danger" title="Unable to load PirateBrig">{refreshError}<div className="row"><button className="btn secondary" onClick={refresh}>Try again</button></div></Callout> : <p className="muted" role="status">Loading PirateBrig…</p>}</div></div>;
 
   const modified = authed && auth.sealStatus === "modified";
   const single = status?.isolation === "single-account";
@@ -104,6 +134,7 @@ function Shell() {
       <div className="gate">
         <div className="brand large"><span className="logo"><Icon name="shield" size={22} /></span> PirateBrig</div>
         {body}
+        <div className="gate-theme"><ThemePicker /></div>
         <p className="muted small gate-foot">{auth.brokerReachable ? "Broker running" : "Broker not reachable"} · this portal answers on this machine only</p>
       </div>
     );
@@ -115,6 +146,7 @@ function Shell() {
         <div className="brand large"><span className="logo"><Icon name="shield" size={22} /></span> PirateBrig</div>
         <TamperPanel groups={auth.modifiedGroups ?? []} onReview={() => setReviewing(true)} onAccepted={refresh} />
         <p className="gate-foot"><button className="link" onClick={logout}>Log out</button></p>
+        <div className="gate-theme"><ThemePicker /></div>
       </div>
     );
   }
@@ -140,29 +172,33 @@ function Shell() {
 
   return (
     <div className={"app" + (menu ? " menu-open" : "")}>
-      <aside className="sidebar">
+      <a className="skip-link" href="#main-content" onClick={e => { e.preventDefault(); document.getElementById("main-content")?.focus(); }}>Skip to content</a>
+      {menu && <button className="menu-backdrop" aria-label="Close navigation" onClick={() => setMenu(false)} />}
+      <aside ref={navigation} className="sidebar" inert={compact && !menu} aria-label="Navigation">
         <div className="brand"><span className="logo"><Icon name="shield" size={18} /></span> PirateBrig</div>
         <nav aria-label="Main">
-          {NAV.map(n => (
+          {[{label: "Workspace", paths: ["overview", "connections", "clients"]}, {label: "Oversight", paths: ["approvals", "audit", "schedules"]}, {label: "Host administration", paths: ["hosts", "credentials", "access"]}, {label: "Preferences", paths: ["settings"]}].map(group => <div className="nav-group" key={group.label}><p className="nav-label">{group.label}</p>{group.paths.map(path => NAV.find(n => n.path === path)!).map(n => (
             <button key={n.path} className={"nav-item" + (page === n.path ? " active" : "")} aria-current={page === n.path ? "page" : undefined} onClick={() => { go(n.path); setMenu(false); void refresh(); }}>
               <Icon name={n.icon} /> <span>{n.label}</span>
               {n.path === "approvals" && waiting > 0 && <span className="count" aria-label={`${waiting} waiting`}>{waiting}</span>}
             </button>
-          ))}
+          ))}</div>)}
         </nav>
         <div className="sidebar-foot">
+          <ThemePicker />
           <Badge tone={auth.brokerReachable ? "ok" : "bad"}>{auth.brokerReachable ? "Broker running" : "Broker not reachable"}</Badge>
           {status && <Badge tone={single ? "warn" : "ok"}>{single ? "Local mode" : "Separated"}</Badge>}
+          <button className="btn ghost small" onClick={() => { go("approvals"); setMenu(false); }}><Icon name="stop" size={15} /> Emergency controls</button>
           <button className="btn ghost small" onClick={logout}><Icon name="logout" size={15} /> Log out</button>
         </div>
       </aside>
-      <div className="main">
+      <div className="main" inert={menu}>
         <header className="topbar">
-          <button className="btn ghost" aria-label="Menu" onClick={() => setMenu(!menu)}><Icon name="menu" /></button>
+          <button className="btn ghost" aria-label="Menu" aria-expanded={menu} onClick={() => setMenu(!menu)}><Icon name="menu" /></button>
           <div className="brand"><span className="logo"><Icon name="shield" size={18} /></span> PirateBrig</div>
         </header>
         {modified && <TamperBanner groups={auth.modifiedGroups ?? []} onAccepted={async () => { setReviewing(false); await refresh(); }} />}
-        <main>{content}</main>
+        <main id="main-content" tabIndex={-1}>{refreshError && <Callout tone="warn" title="Status could not be refreshed">{refreshError} <button className="link" onClick={refresh}>Try again</button></Callout>}{content}</main>
       </div>
     </div>
   );

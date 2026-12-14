@@ -1,5 +1,5 @@
 // Shared building blocks: icons, layout pieces, form fields, feedback, and the small hooks the pages use.
-import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Children, cloneElement, isValidElement, createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode, type ReactElement } from "react";
 import { describe, get, type ApiResult } from "./api";
 
 // ---------- icons (inline, stroke follows text colour) ----------
@@ -39,11 +39,31 @@ export function Icon({ name, size = 18 }: { name: string; size?: number }) {
 
 // ---------- routing: the part of the address after "#" ----------
 
+const unsaved = new Set<symbol>();
+export function confirmNavigation() { return unsaved.size === 0 || window.confirm("Discard unsaved changes?"); }
+export function useUnsavedChanges(dirty: boolean) {
+  const token = useRef(Symbol());
+  useEffect(() => {
+    if (!dirty) return;
+    const id = token.current;
+    unsaved.add(id);
+    const leave = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
+    window.addEventListener("beforeunload", leave);
+    return () => { unsaved.delete(id); window.removeEventListener("beforeunload", leave); };
+  }, [dirty]);
+  return () => unsaved.delete(token.current);
+}
+
 export function useRoute(): [string[], (path: string) => void] {
   const read = () => window.location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
   const [parts, setParts] = useState<string[]>(read);
   useEffect(() => {
-    const onChange = () => setParts(read());
+    let accepted = window.location.hash;
+    const onChange = () => {
+      if (!confirmNavigation()) { window.history.replaceState(null, "", accepted || "#/overview"); return; }
+      accepted = window.location.hash;
+      setParts(read());
+    };
     window.addEventListener("hashchange", onChange);
     return () => window.removeEventListener("hashchange", onChange);
   }, []);
@@ -95,11 +115,11 @@ export function Spinner({ label }: { label?: string }) {
 export function useAction() {
   const toast = useToast();
   const [running, setRunning] = useState<string | null>(null);
-  const run = useCallback(async <T,>(what: string, action: () => Promise<ApiResult<T>>, after?: (data: T) => void | Promise<void>) => {
+  const run = useCallback(async <T,>(what: string, action: () => Promise<ApiResult<T>>, after?: (data: T) => void | Promise<void>, announceSuccess = true) => {
     setRunning(what);
     try {
       const r = await action();
-      if (r.ok) { toast(true, what + ": done."); await after?.(r.data); }
+      if (r.ok) { if (announceSuccess) toast(true, what + ": done."); await after?.(r.data); }
       else toast(false, `${what}: ${describe(r)}`);
       return r;
     } finally { setRunning(null); }
@@ -159,8 +179,17 @@ export function Empty({ icon = "box", title, children }: { icon?: string; title:
   return <div className="empty"><Icon name={icon} size={30} /><h3>{title}</h3>{children && <div>{children}</div>}</div>;
 }
 
-export function Tabs<T extends string>({ tabs, value, onChange }: { tabs: readonly T[]; value: T; onChange: (t: T) => void }) {
-  return <div className="tabs" role="tablist">{tabs.map(t => <button key={t} role="tab" aria-selected={t === value} className={t === value ? "tab active" : "tab"} onClick={() => onChange(t)}>{t}</button>)}</div>;
+export function Tabs<T extends string>({ tabs, value, onChange }: { tabs: readonly T[]; value: T; onChange: (t: T) => void | boolean }) {
+  const refs = useRef<(HTMLButtonElement | null)[]>([]);
+  return <div className="tabs" role="tablist">{tabs.map((t, i) => <button key={t} ref={el => { refs.current[i] = el; }} role="tab" tabIndex={t === value ? 0 : -1} aria-selected={t === value} className={t === value ? "tab active" : "tab"} onClick={() => onChange(t)} onKeyDown={e => {
+    let next = i;
+    if (e.key === "ArrowRight") next = (i + 1) % tabs.length;
+    else if (e.key === "ArrowLeft") next = (i + tabs.length - 1) % tabs.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = tabs.length - 1;
+    else return;
+    e.preventDefault(); if (onChange(tabs[next]) !== false) refs.current[next]?.focus();
+  }}>{t}</button>)}</div>;
 }
 
 export function Stepper({ steps, current }: { steps: string[]; current: number }) {
@@ -182,7 +211,10 @@ export function Stat({ label, value, hint, tone }: { label: string; value: React
 // ---------- forms ----------
 
 export function Field(props: { label: string; children: ReactNode; hint?: ReactNode; error?: string | null }) {
-  return <label className={"field" + (props.error ? " invalid" : "")}><span>{props.label}</span>{props.children}{props.error ? <small className="error">{props.error}</small> : props.hint && <small>{props.hint}</small>}</label>;
+  const help = useId();
+  const children = Children.map(props.children, child => isValidElement(child) && typeof child.type === "string" && ["input", "select", "textarea"].includes(child.type)
+    ? cloneElement(child as ReactElement<any>, { "aria-describedby": props.error || props.hint ? help : undefined, "aria-invalid": props.error ? true : undefined }) : child);
+  return <label className={"field" + (props.error ? " invalid" : "")}><span>{props.label}</span>{children}{props.error ? <small id={help} className="error">{props.error}</small> : props.hint && <small id={help}>{props.hint}</small>}</label>;
 }
 
 export function Check(props: { checked: boolean; onChange: (v: boolean) => void; children: ReactNode; disabled?: boolean }) {
@@ -228,18 +260,40 @@ export function Snippet({ title, where, text, language }: { title: string; where
   );
 }
 
+/** Contain keyboard focus and restore the trigger on close. */
+export function useModalFocus(onClose: () => void) {
+  const ref = useRef<HTMLDivElement>(null);
+  const trigger = useRef(document.activeElement as HTMLElement | null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    const previous = trigger.current;
+    const root = ref.current;
+    if (!root) return;
+    const targets = () => Array.from(root.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]')).filter(el => !el.closest('[hidden]'));
+    (targets()[0] ?? root).focus();
+    const key = (event: KeyboardEvent) => {
+      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close.current(); }
+      if (event.key !== "Tab") return;
+      const items = targets();
+      const first = items[0] ?? root, last = items.at(-1) ?? root;
+      if (!items.length || (event.shiftKey && (document.activeElement === first || document.activeElement === root))) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && (document.activeElement === last || document.activeElement === root)) { event.preventDefault(); first.focus(); }
+    };
+    root.addEventListener("keydown", key);
+    return () => { root.removeEventListener("keydown", key); if (previous?.isConnected) previous.focus(); };
+  }, []);
+  return ref;
+}
+
 /** A modal that asks before something that cannot be undone. With "match", the name must be typed to enable the button. */
 export function Confirm(props: { title: string; children: ReactNode; confirmLabel: string; match?: string; danger?: boolean; busy?: boolean; onConfirm: () => void; onCancel: () => void }) {
   const [typed, setTyped] = useState("");
   const ready = !props.match || typed === props.match;
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") props.onCancel(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [props]);
+  const dialogRef = useModalFocus(props.onCancel);
   return (
     <div className="overlay" onMouseDown={e => { if (e.target === e.currentTarget) props.onCancel(); }}>
-      <div className="dialog" role="dialog" aria-modal="true" aria-label={props.title}>
+      <div ref={dialogRef} tabIndex={-1} className="dialog" role="dialog" aria-modal="true" aria-label={props.title}>
         <h2>{props.title}</h2>
         <div className="dialog-body">{props.children}</div>
         {props.match && <Field label={`Type ${props.match} to confirm`}><input aria-label="Confirmation" value={typed} onChange={e => setTyped(e.target.value)} autoFocus /></Field>}
@@ -253,9 +307,10 @@ export function Confirm(props: { title: string; children: ReactNode; confirmLabe
 }
 
 export function Dialog(props: { title: string; children: ReactNode; onClose: () => void; wide?: boolean }) {
+  const dialogRef = useModalFocus(props.onClose);
   return (
     <div className="overlay" onMouseDown={e => { if (e.target === e.currentTarget) props.onClose(); }}>
-      <div className={"dialog" + (props.wide ? " wide" : "")} role="dialog" aria-modal="true" aria-label={props.title}>
+      <div ref={dialogRef} tabIndex={-1} className={"dialog" + (props.wide ? " wide" : "")} role="dialog" aria-modal="true" aria-label={props.title}>
         <h2>{props.title}</h2>
         {props.children}
       </div>

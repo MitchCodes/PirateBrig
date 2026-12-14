@@ -147,6 +147,7 @@ describe("a connection set up with a form", () => {
     mockApi(base);
     page(<NewGatewayConnectionPage go={vi.fn()} />);
     fireEvent.click(await screen.findByRole("button", { name: /^SSH/ }));
+    fireEvent.click(screen.getByLabelText("Show all settings"));
     expect(screen.queryByLabelText("Helper path on the host")).toBeNull();
     const group = screen.getByRole("radiogroup", { name: "How will PirateBrig reach this host?" });
     expect(within(group).getByRole("radio", { name: /Login shell/ })).toHaveProperty("checked", true);

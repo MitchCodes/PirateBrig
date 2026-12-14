@@ -1,17 +1,19 @@
+import { TestResults } from "../testResults";
 // Connections of every type: the list, the guided setup, and the page for one connection with its permissions.
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  browser, del, describe, get, post, slug, remaining, when, oauthRedirectUri, ID_PATTERN, EMPTY_SSH, needsHostKeyConfirmation, sshConfig, sshFormFrom, demoConfig, demoFormFrom, TEMPORARY_CHOICES, LOGIN_SHELL_WORDS,
-  type ConnectorInfo, type GatewayConnection, type GatewayTest, type GrantRow, type Principal, type RuleCheckResult, type SshForm, type DemoForm, type OAuthReturn,
+  browser, del, describe, get, post, slug, remaining, when, oauthRedirectUri, ID_PATTERN, FINGERPRINT, EMPTY_SSH, needsHostKeyConfirmation, sshConfig, sshFormFrom, demoConfig, demoFormFrom, TEMPORARY_CHOICES,
+  type ConnectorInfo, type GatewayConnection, type GatewayTest, type GrantRow, type AuditEvent, type Principal, type RuleCheckResult, type SshForm, type DemoForm, type OAuthReturn,
 } from "../api";
 import { FORMS, configFromValues, defaultValues, missing, secretFromValues, valuesFromConfig } from "../forms";
 import { SpecFields, type FormState } from "./connectorForm";
 import { HostSetup, RuleLines, SshFields } from "./sshHost";
 import { accessProblems } from "../sshAccess";
-import { Badge, Callout, Card, Check, Confirm, Empty, Field, Icon, PageHeader, Spinner, Tabs, useAction, useLoad, useToast, type Tone } from "../ui";
+import { Badge, Callout, Card, Check, Confirm, Empty, Field, Icon, PageHeader, Spinner, confirmNavigation, useUnsavedChanges, Stepper, Tabs, useAction, useLoad, useToast, type Tone } from "../ui";
 
 type Go = (path: string) => void;
 
+const connectorCategory = (type: string) => ["ssh", "docker", "kubernetes"].includes(type) ? "Infrastructure" : ["directory", "sqlite", "postgresql", "mysql", "sqlserver", "mongodb", "pinecone", "drive", "git"].includes(type) ? "Data & files" : ["gmail", "smtp", "slack", "discord"].includes(type) ? "Communication" : "Other";
 const TYPE_ICON: Record<string, string> = { ssh: "server", demo: "flask", directory: "box", docker: "box", kubernetes: "box", gmail: "bot", slack: "bot", discord: "bot" };
 const stateTone = (c: GatewayConnection): Tone => (c.enabled ? "ok" : "muted");
 
@@ -76,7 +78,14 @@ const withoutSecrets = (d: Draft): Draft => ({ ...d, secret: "", form: { ...d.fo
 
 /** Why this draft cannot be sent yet, or null. */
 function blocker(info: ConnectorInfo, d: Draft, editing: boolean): string | null {
-  if (info.type === "ssh") return needsHostKeyConfirmation(d.ssh) ? "Confirm the host key first" : accessProblems(d.ssh.access, { mode: d.ssh.mode, authentication: d.ssh.authentication })[0] ?? null;
+  if (info.type === "ssh") {
+    if (!d.ssh.address.trim() || !d.ssh.username.trim()) return "Enter the host address and user";
+    if (!Number.isInteger(Number(d.ssh.port)) || Number(d.ssh.port) < 1 || Number(d.ssh.port) > 65535) return "Enter an SSH port from 1 to 65535";
+    if (!FINGERPRINT.test(d.ssh.fingerprint.trim())) return "Enter a valid SHA256 host key fingerprint";
+    if (needsHostKeyConfirmation(d.ssh)) return "Confirm the host key first";
+    if (!editing && !(d.ssh.authentication === "key" && d.ssh.keySource === "generate") && !d.secret.trim()) return "Enter the private key or password";
+    return accessProblems(d.ssh.access, { mode: d.ssh.mode, authentication: d.ssh.authentication })[0] ?? null;
+  }
   const spec = FORMS[info.type];
   return spec ? missing(spec, d.form.values, d.form.secrets, editing) : null;
 }
@@ -94,6 +103,10 @@ function Fields({ info, d, set, editing }: { info: ConnectorInfo; d: Draft; set:
 export function GatewayConnectionsPage({ go }: { go: Go }) {
   const list = useLoad<GatewayConnection[]>("/gateway/connections", d => d.connections ?? [], []);
   const connectors = useConnectors();
+  const [query, setQuery] = useState("");
+  const [kind, setKind] = useState("");
+  const [enabled, setEnabled] = useState("");
+  const visible = list.data.filter(c => `${c.name} ${c.id} ${c.type}`.toLowerCase().includes(query.toLowerCase()) && (!kind || c.type === kind) && (!enabled || c.enabled === (enabled === "on")));
   const title = (t: string) => connectors.data.find(c => c.type === t)?.title ?? t;
   return (
     <>
@@ -106,12 +119,20 @@ export function GatewayConnectionsPage({ go }: { go: Go }) {
           <button className="btn primary" onClick={() => go("connections/new")}><Icon name="plus" size={16} /> New connection</button>
         </Empty>
       )}
-      <div className="cards">
-        {list.data.map(c => (
-          <article key={c.id} className="conn" onClick={() => go("connections/" + c.id)}>
+      <div className="connection-filters">
+        <Field label="Find a connection"><input type="search" aria-label="Find a connection" placeholder="Search name, id or type" value={query} onChange={e => setQuery(e.target.value)} /></Field>
+        <Field label="Type"><select aria-label="Type" value={kind} onChange={e => setKind(e.target.value)}><option value="">All types</option>{[...new Set(list.data.map(c => c.type))].sort().map(t => <option key={t} value={t}>{title(t)}</option>)}</select></Field>
+        <Field label="State"><select aria-label="State" value={enabled} onChange={e => setEnabled(e.target.value)}><option value="">All states</option><option value="on">On</option><option value="off">Off</option></select></Field>
+      </div>
+      {!list.loaded && !list.error && <p role="status">Loading connections…</p>}
+      {list.loaded && list.data.length > 0 && visible.length === 0 && <Empty title="No matching connections"><p>Try another name or clear the filters.</p><button className="btn secondary" onClick={() => { setQuery(""); setKind(""); setEnabled(""); }}>Clear filters</button></Empty>}
+      <p className="muted small">{list.loaded ? `${visible.length} connections shown. Open a connection to test it; enabled state is not a health check.` : ""}</p>
+      <div className="cards connection-list">
+        {visible.map(c => (
+          <article key={c.id} className="conn">
             <header>
               <span className="conn-icon"><Icon name={TYPE_ICON[c.type] ?? "plug"} size={22} /></span>
-              <div><h3>{c.name}</h3><code>{c.id}</code></div>
+              <div><h2><a href={"#/connections/" + c.id}>{c.name}</a></h2><code>{c.id}</code></div>
               <Badge tone={stateTone(c)}>{c.enabled ? "On" : "Off"}</Badge>
             </header>
             <dl>
@@ -139,6 +160,10 @@ export function NewGatewayConnectionPage({ go }: { go: Go }) {
   const [id, setId] = useState("");
   const [touched, setTouched] = useState(false);
   const [d, setD] = useState<Draft>(EMPTY_DRAFT);
+  const [stage, setStage] = useState(0);
+  const [showAll, setShowAll] = useState(false);
+  const [category, setCategory] = useState("All");
+  const clearDirty = useUnsavedChanges(!!info && (!!name || !!id || d !== EMPTY_DRAFT));
 
   const idError = !id ? null : !ID_PATTERN.test(id) ? "Lower-case letters, digits and dashes; 2 to 63 characters." : existing.data.some(c => c.id === id) ? "A connection with this id already exists." : null;
 
@@ -152,41 +177,58 @@ export function NewGatewayConnectionPage({ go }: { go: Go }) {
     const r = await act.run("Create connection", () => post("/gateway/connections", { id, type: info.type, name: name.trim() || id, config, ...(generateKey ? { generateKey: true } : { secret }) }));
     // A host that is reached through the helper or the login shell has to be set up before it works: go to the steps, not to the overview.
     const needsHost = info.type === "ssh" && (d.ssh.mode === "strict" || d.ssh.access.viaShell.length > 0);
-    if (r.ok) go("connections/" + id + (needsHost ? "/host-setup" : ""));
+    if (r.ok) { clearDirty(); go("connections/" + id + (needsHost ? "/host-setup" : "")); }
   }
 
   if (!info) {
     return (
       <>
         <PageHeader title="New connection" back={{ label: "Connections", onClick: () => go("connections") }} lead="Choose what to connect." />
+        {connectors.error && <Callout tone="danger">{connectors.error}</Callout>}
+        {!connectors.loaded && !connectors.error && <p role="status">Loading connection types…</p>}
+        <Tabs tabs={["All", "Infrastructure", "Data & files", "Communication", "Other"]} value={category} onChange={setCategory} />
         <div className="cards types">
-          {connectors.data.map(c => (
-            <button key={c.type} className="type" onClick={() => { setInfo(c); setD(freshDraft(c.type)); }}>
+          {connectors.data.filter(c => category === "All" || connectorCategory(c.type) === category).map(c => (
+            <button key={c.type} className="type" onClick={() => { setInfo(c); setD(freshDraft(c.type)); setStage(0); }}>
               <Icon name={TYPE_ICON[c.type] ?? "plug"} size={28} /><h3>{c.title}</h3><p>{c.description}</p>
             </button>
           ))}
-          <button className="type" onClick={() => go("hosts/new")}><Icon name="server" size={28} /><h3>Linux host (managed)</h3><p>Health, metrics, services, containers and planned restarts through the reviewed helper.</p></button>
+          {(category === "All" || category === "Infrastructure") && <button className="type" onClick={() => go("hosts/new")}><Icon name="server" size={28} /><h3>Linux host (managed)</h3><p>Health, metrics, services, containers and planned restarts through the reviewed helper. Uses the separate host inventory and host access rules.</p></button>}
         </div>
       </>
     );
   }
 
+  const hostIssue = !id || idError ? (idError || "Enter a connection name and id") : !d.ssh.address.trim() || !d.ssh.username.trim() ? "Enter the host address and user" : !Number.isInteger(Number(d.ssh.port)) || Number(d.ssh.port) < 1 || Number(d.ssh.port) > 65535 ? "Enter an SSH port from 1 to 65535" : !FINGERPRINT.test(d.ssh.fingerprint.trim()) ? "Enter a valid SHA256 host key fingerprint" : needsHostKeyConfirmation(d.ssh) ? "Confirm the host key first" : null;
+  const authenticationIssue = !(d.ssh.authentication === "key" && d.ssh.keySource === "generate") && !d.secret.trim() ? "Enter the private key or password" : null;
+  const stageIssue = stage === 0 ? hostIssue : stage === 1 ? authenticationIssue : blocker(info, d, false);
   return (
     <>
-      <PageHeader title={`New ${info.title} connection`} back={{ label: "Choose another type", onClick: () => { setInfo(null); setD(EMPTY_DRAFT); } }} />
-      <Card title="Details">
-        <div className="grid">
+      <PageHeader title={`New ${info.title} connection`} back={{ label: "Choose another type", onClick: () => { if (confirmNavigation()) { setInfo(null); setD(EMPTY_DRAFT); } } }} />
+      {info.type === "ssh" && <Check checked={showAll} onChange={setShowAll}>Show all settings</Check>}
+      {info.type === "ssh" && !showAll && <Stepper steps={["Host", "Authentication", "Access", "Review & save"]} current={stage} />}
+      <Card title={info.type === "ssh" && !showAll ? ["Host details", "Authentication", "Access method & capabilities", "Review connection"][stage] : "Details"}>
+        <div className="grid" hidden={info.type === "ssh" && !showAll && stage !== 0}>
           <Field label="Name"><input aria-label="Name" value={name} onChange={e => { setName(e.target.value); if (!touched) setId(slug(e.target.value)); }} placeholder="e.g. Media server" autoFocus /></Field>
           <Field label="Id" hint="How the audit log and permissions refer to it. It cannot be changed later." error={idError}><input aria-label="Id" value={id} onChange={e => { setTouched(true); setId(e.target.value); }} /></Field>
         </div>
-        <Fields info={info} d={d} set={setD} editing={false} />
+        {info.type === "ssh" ? <SshFields f={d.ssh} set={ssh => setD({ ...d, ssh })} secret={d.secret} setSecret={secret => setD({ ...d, secret })} editing={false} stage={showAll ? undefined : stage} /> : <Fields info={info} d={d} set={setD} editing={false} />}
+        {info.type === "ssh" && stage === 3 && <dl className="facts">
+          <div><dt>Connection</dt><dd>{name || id} <code>{id}</code></dd></div>
+          <div><dt>Host</dt><dd>{d.ssh.username}@{d.ssh.address}:{d.ssh.port}</dd></div>
+          <div><dt>Authentication</dt><dd>{d.ssh.authentication === "password" ? "Password" : d.ssh.keySource === "generate" ? "Broker-generated SSH key" : "Provided SSH key"}</dd></div>
+          <div><dt>Access method</dt><dd>{d.ssh.mode === "strict" ? "Reviewed helper" : "Login shell"}</dd></div>
+          <div><dt>Host key</dt><dd><code>{d.ssh.fingerprint || "Not provided"}</code></dd></div>
+          <div><dt>After saving</dt><dd>Follow Host setup if needed, test the connection, then switch it on explicitly. Grant agent permissions separately.</dd></div>
+        </dl>}
+        {info.type === "ssh" && !showAll && <div className="wizard-controls"><button className="btn secondary" disabled={stage === 0 || act.busy} onClick={() => setStage(stage - 1)}>Back</button>{stage < 3 && <button className="btn primary" disabled={!!stageIssue} onClick={() => setStage(stage + 1)}>Continue</button>}</div>}
         <Callout tone="info">The connection is created switched off, and no agent can use it until you grant access on its page.</Callout>
         {(() => {
           const why = blocker(info, d, false);
           return (
             <div className="row">
-              <button className="btn primary" disabled={act.busy || !id || !!idError || !!why} onClick={create}>Create connection</button>
-              {why && <span className="muted small">{why}</span>}
+              <button className="btn primary" hidden={info.type === "ssh" && !showAll && stage !== 3} disabled={act.busy || !id || !!idError || !!why} onClick={create}>{act.busy ? "Creating…" : "Create connection"}</button>
+              {(info.type === "ssh" && !showAll && stage < 3 ? stageIssue : why) && <span className="muted small" role="status">{info.type === "ssh" && !showAll && stage < 3 ? stageIssue : why}</span>}
             </div>
           );
         })()}
@@ -198,12 +240,13 @@ export function NewGatewayConnectionPage({ go }: { go: Go }) {
 
 // ---------- one connection ----------
 
-const TABS = ["Overview", "Permissions", "Settings", "Rule tester"] as const;
-const SSH_TABS = ["Overview", "Permissions", "Settings", "Host setup", "Rule tester"] as const;
+const TABS = ["Overview", "Permissions", "Settings", "Activity", "Rule tester"] as const;
+const SSH_TABS = ["Overview", "Permissions", "Settings", "Host setup", "Activity", "Rule tester"] as const;
 type TabName = (typeof SSH_TABS)[number];
 
 export function GatewayConnectionPage({ id, go, startTab }: { id: string; go: Go; startTab?: TabName }) {
   const act = useAction();
+  const toast = useToast();
   const connectors = useConnectors();
   const [tab, setTab] = useState<TabName>(startTab ?? "Overview");
   const [data, setData] = useState<{ connection: GatewayConnection; config: any } | null>(null);
@@ -217,11 +260,11 @@ export function GatewayConnectionPage({ id, go, startTab }: { id: string; go: Go
   }, [id]);
   useEffect(() => { void load(); }, [load]);
 
-  if (missing) return <><PageHeader title="Connection not found" back={{ label: "Connections", onClick: () => go("connections") }} /><Empty title="There is no connection with this id" /></>;
+  if (missing) return <><PageHeader title="Unable to load connection" back={{ label: "Connections", onClick: () => go("connections") }} /><Empty title="The connection is unavailable"><p>It may have been removed, or the broker could not be reached.</p><button className="btn secondary" onClick={() => { setMissing(false); void load(); }}>Try again</button></Empty></>;
   if (!data) return <p>Loading…</p>;
   const c = data.connection;
   const info = connectors.data.find(x => x.type === c.type);
-  const test = () => act.run("Test", () => post<GatewayTest>(`/gateway/connections/${id}/test`), setResult);
+  const test = () => act.run("Test", () => post<GatewayTest>(`/gateway/connections/${id}/test`), result => { setResult(result); toast(result.ok, result.ok ? "Connection test passed" : "Connection test failed"); }, false);
   const toggle = () => act.run(c.enabled ? "Switch off" : "Switch on", () => post(`/gateway/connections/${id}/enabled`, { enabled: !c.enabled }), load);
 
   return (
@@ -229,22 +272,13 @@ export function GatewayConnectionPage({ id, go, startTab }: { id: string; go: Go
       <PageHeader title={c.name} back={{ label: "Connections", onClick: () => go("connections") }}
         lead={<><code>{c.id}</code> · {info?.title ?? c.type} <Badge tone={stateTone(c)}>{c.enabled ? "On" : "Off"}</Badge></>}
         actions={<><button className="btn secondary" disabled={act.busy} onClick={test}><Icon name="refresh" size={16} /> Test</button><button className={"btn " + (c.enabled ? "secondary" : "primary")} disabled={act.busy} onClick={toggle}>{c.enabled ? "Switch off" : "Switch on"}</button></>} />
-      <Tabs tabs={c.type === "ssh" ? SSH_TABS : TABS} value={tab} onChange={setTab} />
+      <Tabs tabs={c.type === "ssh" ? SSH_TABS : TABS} value={tab} onChange={next => { if (!confirmNavigation()) return false; setTab(next); return true; }} />
 
       {tab === "Overview" && (
         <>
           <Card title="Last test">
             {!result ? <p className="muted">Not tested in this session. A test connects, checks the host's identity where there is one, and tries the stored secret. It changes nothing.</p> : (
-              <ul className="checklist">
-                <li className={result.ok ? "done" : "failed"}><Icon name={result.ok ? "check" : "alert"} size={16} /> <strong>{result.ok ? "Works" : "Does not work"}</strong> <span>{result.reason ?? result.detail ?? ""}</span></li>
-                {result.hostKey && <li className={result.hostKey === "verified" ? "done" : result.hostKey === "failed" ? "failed" : ""}><Icon name="check" size={16} /> <strong>Host key</strong> <span>{result.hostKey}</span></li>}
-                {result.quoting && <li className={result.quoting === "exact" ? "done" : "failed"}><Icon name="check" size={16} /> <strong>Quoting</strong> <span>{result.quoting === "exact" ? "the login shell returns every test word unchanged" : result.quoting}</span></li>}
-                {result.shell && <li className={result.shell === "unknown" ? "failed" : "done"}><Icon name={result.shell === "unknown" ? "alert" : "check"} size={16} /> <strong>Login shell</strong> <span>{LOGIN_SHELL_WORDS[result.shell]}</span></li>}
-                {result.helperReviewed && <li className={result.helperReviewed === "matches" ? "done" : "failed"}><Icon name="check" size={16} /> <strong>Helper</strong> <span>{result.helperReviewed === "matches" ? "the reviewed helper" : result.helperReviewed === "older" ? "an older helper than this broker expects" : result.helperReviewed === "differs" ? "not the reviewed helper" : "not confirmed"}</span></li>}
-                {result.framing && <li className={result.framing === "ok" ? "done" : "failed"}><Icon name="check" size={16} /> <strong>Command frame</strong> <span>{result.framing === "ok" ? "answers come back in the expected frame" : "the answer could not be read back"}</span></li>}
-                {result.shellTools && result.shellTools.missing.length > 0 && <li className="failed"><Icon name="alert" size={16} /> <strong>Programs</strong> <span>not found on the host: {result.shellTools.missing.join(", ")}</span></li>}
-                {result.typedOperations && <li className={result.typedOperations === "ready" ? "done" : "failed"}><Icon name="check" size={16} /> <strong>Typed actions</strong> <span>{result.typedOperations === "ready" ? "ready" : "not ready: " + (result.reason ?? "the helper has to match first")}</span></li>}
-              </ul>
+              <TestResults result={result} ssh={c.type === "ssh"} />
             )}
           </Card>
           {c.type === "ssh" && (data.config?.mode === "strict" ? (!result || result.helperReviewed !== "matches") : (data.config?.viaShell?.length ?? 0) > 0 && (!result || result.typedOperations !== "ready")) && (
@@ -269,12 +303,23 @@ export function GatewayConnectionPage({ id, go, startTab }: { id: string; go: Go
         </>
       )}
 
+      {tab === "Activity" && <ConnectionActivity id={id} />}
       {tab === "Permissions" && info && <Permissions connection={c} info={info} />}
-      {tab === "Settings" && info && <Settings key={c.revision} connection={c} config={data.config} info={info} onSaved={load} />}
+      {tab === "Settings" && info && <Settings key={c.revision} connection={c} config={data.config} info={info} onSaved={async () => { setResult(null); await load(); }} />}
       {tab === "Host setup" && c.type === "ssh" && <HostSetup connection={c} config={data.config} result={result} onTest={test} onChanged={load} />}
       {tab === "Rule tester" && info && <RuleTester connection={c} info={info} />}
     </>
   );
+}
+
+function ConnectionActivity({ id }: { id: string }) {
+  const log = useLoad<AuditEvent[]>("/audit", d => d.events ?? [], []);
+  const rows = [...log.data].reverse().filter(e => e.record.resourceId === id);
+  return <Card title="Recent connection activity" actions={<button className="btn secondary" onClick={log.reload}>Refresh</button>}>
+    <p className="muted small">Events in the available audit window that name this connection. Other administrative events remain in Audit.</p>
+    {log.error && <Callout tone="danger">{log.error}</Callout>}
+    {!log.loaded ? <p role="status">Loading activity…</p> : rows.length === 0 ? <Empty title="No matching events" /> : <table><thead><tr><th>Time (UTC)</th><th>Action</th><th>Identity</th><th>Result</th></tr></thead><tbody>{rows.map(e => <tr key={e.seq}><td>{when(e.timestamp)}</td><td><code>{e.record.tool}</code></td><td>{e.record.principalId ?? e.record.channel}</td><td>{e.record.authorization === "denied" ? "Refused" : e.record.outcome}</td></tr>)}</tbody></table>}
+  </Card>;
 }
 
 // ---------- permissions ----------
@@ -306,6 +351,9 @@ function Permissions({ connection, info }: { connection: GatewayConnection; info
   return (
     <>
       <Card title="Who can do what">
+        {grants.error && <Callout tone="danger">{grants.error}</Callout>}
+        {principals.error && <Callout tone="danger">{principals.error}</Callout>}
+        {!grants.loaded && <p role="status">Loading permissions…</p>}
         {shown.length === 0 ? <Empty icon="users" title="No agent has access"><p>Add a permission below. Until you do, no agent can see this connection.</p></Empty> : (
           <table>
             <thead><tr><th>Agent</th><th>Operation</th><th>What it means</th><th>Lasts</th><th></th></tr></thead>
@@ -365,12 +413,14 @@ function Settings({ connection, config, info, onSaved }: { connection: GatewayCo
   const toast = useToast();
   const [name, setName] = useState(connection.name);
   const [d, setD] = useState<Draft>(() => draftFromConfig(info.type, config));
+  const initial = useRef(d);
+  const clearDirty = useUnsavedChanges(name !== connection.name || d !== initial.current);
   async function save() {
     let cfg: unknown;
     try { cfg = configOf(info.type, d); } catch { toast(false, "The configuration is not valid JSON."); return; }
     const secret = secretOf(info.type, d);
     setD(withoutSecrets);
-    await act.run("Save", () => post(`/gateway/connections/${connection.id}`, { name: name.trim() || connection.id, config: cfg, secret }), onSaved);
+    await act.run("Save", () => post(`/gateway/connections/${connection.id}`, { name: name.trim() || connection.id, config: cfg, secret }), async () => { clearDirty(); await onSaved(); });
   }
   const why = blocker(info, d, true);
   return (
@@ -378,6 +428,7 @@ function Settings({ connection, config, info, onSaved }: { connection: GatewayCo
       <Field label="Name"><input aria-label="Name" value={name} onChange={e => setName(e.target.value)} /></Field>
       <Fields info={info} d={d} set={setD} editing />
       <div className="savebar">
+        <button className="btn secondary" disabled={act.busy} onClick={() => { setName(connection.name); setD(initial.current); }}>Discard changes</button>
         <button className="btn primary" disabled={act.busy || !!why} onClick={save}>{act.running === "Save" ? <><Spinner label="Saving" />Saving…</> : "Save"}</button>
         <span className="muted small">{why ?? "Saving counts as a change: any approval that was waiting for the earlier version is cancelled."}</span>
       </div>

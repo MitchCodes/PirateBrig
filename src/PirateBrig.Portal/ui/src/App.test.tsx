@@ -511,6 +511,7 @@ describe("new connection of any type", () => {
     expect(screen.getByRole("button", { name: /Demo store/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Linux host \(managed\)/ })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /^SSH/ }));
+    fireEvent.click(screen.getByLabelText("Show all settings"));
 
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Taken" } });
     expect(await screen.findByText(/already exists/)).toBeTruthy();

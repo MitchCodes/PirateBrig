@@ -1,7 +1,7 @@
 // The first page after login: what is set up, what needs attention, and what to do next.
 import { useEffect, useState } from "react";
 import { loadInventory, when, actor, isAdminRead, type ApprovalRow, type AuditEvent, type BrokerStatus, type Connection, type GatewayConnection, type GrantRow, type Plan, type Principal, type Token } from "../api";
-import { Badge, Card, Icon, PageHeader, Stat, useLoad } from "../ui";
+import { Badge, Callout, Card, Icon, PageHeader, Stat, useLoad } from "../ui";
 
 export function OverviewPage({ go, status, reviewTick }: { go: (path: string) => void; status: BrokerStatus | null; reviewTick?: number }) {
   const [hosts, setHosts] = useState<Connection[] | null>(null);
@@ -35,11 +35,13 @@ export function OverviewPage({ go, status, reviewTick }: { go: (path: string) =>
   return (
     <>
       <PageHeader title="Overview" lead={status?.isolation === "single-account" ? "Running on this PC in local mode." : "Running as a separated installation."} />
+      <div className="overview-priority"><Callout tone={status?.ready ? "info" : "warn"} title={status?.ready ? "Broker ready" : "Broker needs attention"}>Connections enforce their rules and agent permissions. <button className="link" onClick={() => go("settings")}>Broker settings</button></Callout><div className="actions"><button className="btn primary" onClick={() => go("connections/new")}>Add connection</button><button className="btn secondary" onClick={() => go("clients/connect")}>Connect an AI client</button>{waiting > 0 && <button className="btn secondary" onClick={() => go("approvals")}>Review {waiting} pending</button>}</div></div>
+      {[connections.error, requests.error, grants.error, audit.error].filter(Boolean).map((error, i) => <Callout key={i} tone="danger">{error}</Callout>)}
       <div className="stats">
         <Stat label="Connections" value={connections.data.length + (hosts?.length ?? 0)} hint={`${connections.data.filter(c => c.enabled).length + (hosts ?? []).filter(c => c.enabled).length} switched on`} />
         <Stat label="Waiting for you" value={waiting} tone={waiting > 0 ? "warn" : undefined} hint={waiting > 0 ? "requests need your decision" : "nothing waiting"} />
         <Stat label="Agents" value={agents} hint="enrolled with a token" />
-        <Stat label="Refused in 24 h" value={refused} tone={refused > 0 ? "info" : undefined} hint="requests the broker said no to" />
+        <Stat label="Refused in recent activity" value={refused} tone={refused > 0 ? "info" : undefined} hint="requests the broker said no to" />
       </div>
 
       {loaded && !(hasConnection && hasAgent && hasAccess) && (
@@ -62,6 +64,7 @@ export function OverviewPage({ go, status, reviewTick }: { go: (path: string) =>
         </Card>
       )}
 
+      {connections.loaded && connections.data.some(c => !c.enabled || c.grants === 0) && <Card title="Connections to review"><p className="muted">These connections are switched off or have no agent access. Their live health has not been checked.</p><div className="attention-list">{connections.data.filter(c => !c.enabled || c.grants === 0).slice(0, 5).map(c => <a key={c.id} href={"#/connections/" + c.id}><strong>{c.name}</strong><span>{!c.enabled ? "Switched off" : "No agent access"}</span><Icon name="chevron" size={16} /></a>)}</div></Card>}
       {temporary.length > 0 && (
         <Card title="Temporary access in effect">
           <table>

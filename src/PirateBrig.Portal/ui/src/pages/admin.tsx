@@ -33,7 +33,9 @@ export function CredentialsPage() {
 
   return (
     <>
-      <PageHeader title="Credentials" lead="Keys and passwords the broker uses to log in to your hosts. They are encrypted by the broker and never shown again, here or to the AI." />
+      <PageHeader title="Host credentials" lead="For managed Linux hosts in the separate host inventory. Keys and passwords the broker uses to log in to your hosts. They are encrypted by the broker and never shown again, here or to the AI." />
+      {list.error && <Callout tone="danger">{list.error}</Callout>}
+      {!list.loaded && <p role="status">Loading credentials…</p>}
       <Card title="Stored credentials">
         {list.loaded && list.data.length === 0 ? <Empty icon="key" title="No credentials stored"><p>Add one below, or while creating a connection.</p></Empty> : (
           <table>

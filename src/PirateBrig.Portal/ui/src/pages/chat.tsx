@@ -1,7 +1,7 @@
 // Slack and Discord as places to approve agent requests (ADR 031).
 import { useEffect, useState } from "react";
 import { del, post, CHAT_KINDS, type ChatChannel } from "../api";
-import { Badge, Callout, Card, Check, Confirm, Field, PageHeader, useAction, useLoad, useToast, type Tone } from "../ui";
+import { Badge, Callout, Card, Check, Confirm, Field, PageHeader, useAction, useUnsavedChanges, useLoad, useToast, type Tone } from "../ui";
 
 const stateTone = (c: ChatChannel): Tone => (!c.configured || !c.enabled ? "muted" : c.state === "connected" ? "ok" : c.state === "failed" ? "bad" : "warn");
 const stateText = (c: ChatChannel) => (!c.configured ? "Not set up" : !c.enabled ? "Off" : c.state === "connected" ? "Connected" : c.state === "failed" ? `Cannot connect${c.lastError ? ` (${c.lastError})` : ""}` : "Connecting");
@@ -26,12 +26,14 @@ function ChannelCard({ info, onChanged }: { info: ChatChannel; onChanged: () => 
   const list = approvers.split(/[\s,]+/).filter(Boolean);
   const ready = channel.trim() !== "" && (!needsTokens || (botToken.trim() !== "" && (!slack || appToken.trim() !== "")));
 
+  const dirty = channel !== (info.channel ?? "") || approvers !== info.approvers.join("\n") || enabled !== info.enabled || maxRisk !== (info.maxRisk || "write") || standing !== (info.standing ?? false) || !!botToken || !!appToken;
+  const clearDirty = useUnsavedChanges(dirty);
   const save = () => act.run("Save " + meta.title, async () => {
     const r = await post(`/chat/${info.kind}`, { enabled, channel: channel.trim(), botToken: botToken.trim() || null, appToken: appToken.trim() || null, approvers: list, maxRisk, standing: slack ? false : standing });
     // The tokens are cleared from the page as soon as the broker has them.
     if (r.ok) { setBotToken(""); setAppToken(""); setTested(null); }
     return r;
-  }, onChanged);
+  }, async () => { clearDirty(); await onChanged(); });
 
   return (
     <Card title={<>{meta.title} <Badge tone={stateTone(info)}>{stateText(info)}</Badge></>}>

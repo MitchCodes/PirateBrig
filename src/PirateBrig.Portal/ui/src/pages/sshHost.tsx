@@ -304,7 +304,7 @@ function AllowEverything({ f, up, set }: { f: SshForm; up: <K extends keyof SshF
 
 // ---------- the form ----------
 
-export function SshFields({ f, set, secret, setSecret, editing }: { f: SshForm; set: (v: SshForm) => void; secret: string; setSecret: (v: string) => void; editing: boolean }) {
+export function SshFields({ f, set, secret, setSecret, editing, stage }: { stage?: number; f: SshForm; set: (v: SshForm) => void; secret: string; setSecret: (v: string) => void; editing: boolean }) {
   const act = useAction();
   const [probe, setProbe] = useState<ProbeResult | null>(null);
   const up = <K extends keyof SshForm>(k: K, v: SshForm[K]) => set({ ...f, [k]: v });
@@ -314,12 +314,14 @@ export function SshFields({ f, set, secret, setSecret, editing }: { f: SshForm; 
   const chooseHelper = () => set({ ...f, mode: "strict", authentication: editing ? f.authentication : "key", access: { ...f.access, viaShell: [] } });
   const chooseShell = () => set({ ...f, mode: "standard" });
   return (
-    <>
-      <Section title="Connection">
+    <div className="ssh-fields" data-staged={stage !== undefined ? "true" : undefined}>
+      <div hidden={stage !== undefined && stage !== 0}><Section title="Connection">
         <div className="grid">
           <Field label="IP address" hint="An address, not a name, so nothing depends on DNS."><input aria-label="IP address" value={f.address} onChange={e => { up("address", e.target.value); setProbe(null); }} placeholder="192.168.1.20" /></Field>
           <Field label="SSH port"><input aria-label="SSH port" inputMode="numeric" value={f.port} onChange={e => up("port", e.target.value)} /></Field>
           <Field label="User on the host" hint="A dedicated account is best; the Host setup tab has your agent make it."><input aria-label="User on the host" value={f.username} onChange={e => up("username", e.target.value)} /></Field>
+        </div></Section></div>
+        <div hidden={stage !== undefined && stage !== 1}><Section title="Authentication"><div className="grid">
           <Field label="Sign in with" hint={f.mode === "strict" && !editing ? "The reviewed helper is reached only over a key." : undefined}><select aria-label="Sign in with" value={f.authentication} disabled={f.mode === "strict" && !editing} onChange={e => up("authentication", e.target.value as "key" | "password")}><option value="key">SSH key</option><option value="password">Password</option></select></Field>
         </div>
 
@@ -338,6 +340,8 @@ export function SshFields({ f, set, secret, setSecret, editing }: { f: SshForm; 
             </Field>
           )}
 
+      </Section></div>
+      <div hidden={stage !== undefined && stage !== 2}><Section title="Access method">
         <fieldset className="choice transport" role="radiogroup" aria-label="How will PirateBrig reach this host?">
           <legend>How will PirateBrig reach this host?</legend>
           <label className="check"><input type="radio" name="transport" checked={f.mode === "strict"} onChange={() => chooseHelper()} /> <span><strong>Reviewed helper (recommended).</strong> A small reviewed program on the host runs each typed action directly, with no shell at all, and the account can do nothing else. It needs a key and a one-time setup that your own AI agent does from the Host setup tab.</span></label>
@@ -352,7 +356,7 @@ export function SshFields({ f, set, secret, setSecret, editing }: { f: SshForm; 
         {f.mode !== "strict" && <p className="muted small">A login shell such as bash still reads its start-up files (~/.bashrc) before each command, and an account that can write there can change what runs. The reviewed helper avoids that.</p>}
       </Section>
 
-      <Section title="Host identity" summary="The broker only talks to a host that proves it holds this key.">
+      </div><div hidden={stage !== undefined && stage !== 0}><Section title="Host identity" summary="The broker only talks to a host that proves it holds this key.">
         {probe && !probe.reachable && <Callout tone="warn">Nothing answered as SSH on {probe.address}:{probe.port}. Check the address and port, or enter the fingerprint by hand.</Callout>}
         <div className="row"><button type="button" className="btn secondary" disabled={act.busy || !f.address.trim()} onClick={() => act.run("Fetch host key", () => post<ProbeResult>("/connections/probe", { address: f.address.trim(), port: Number(f.port) || 22 }), r => { setProbe(r); if (r.fingerprint) set({ ...f, fingerprint: r.fingerprint, fetched: r.fingerprint, confirmed: false }); })}><Icon name="refresh" size={16} /> Fetch the key</button></div>
         <Field label="Host key fingerprint" hint="SHA256:… as printed by the host." error={f.fingerprint && !FINGERPRINT.test(f.fingerprint.trim()) ? "That is not a SHA256 fingerprint." : null}>
@@ -366,7 +370,7 @@ export function SshFields({ f, set, secret, setSecret, editing }: { f: SshForm; 
         )}
       </Section>
 
-      <TypedSettings f={f} up={up} set={set} />
+      </div><div hidden={stage !== undefined && stage !== 2}><TypedSettings f={f} up={up} set={set} />
 
       <Section title="Commands" overridden={f.access.allowEverything}>
         <p>Agents send a command as a list of words, never as shell text. Each word is quoted exactly, so <code>;</code>, <code>|</code>, <code>$()</code> and <code>*</code> inside a word do nothing. Patterns are matched against the whole command exactly as it will run.</p>
@@ -381,8 +385,8 @@ export function SshFields({ f, set, secret, setSecret, editing }: { f: SshForm; 
         </Callout>
       </Section>
 
-      <AllowEverything f={f} up={up} set={set} />
-    </>
+      <AllowEverything f={f} up={up} set={set} /></div>
+    </div>
   );
 }
 

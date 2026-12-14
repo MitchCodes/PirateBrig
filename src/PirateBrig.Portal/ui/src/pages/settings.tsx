@@ -1,7 +1,7 @@
 // Broker settings, the startup file, the administrator password and the security summary.
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { get, post, PASSWORD_MIN, type AuthState, type BootstrapState, type BrokerStatus, type SettingsData } from "../api";
-import { Badge, Callout, Card, Check, Field, PageHeader, PasswordInput, useAction } from "../ui";
+import { Badge, Callout, Card, Check, Field, PageHeader, PasswordInput, useUnsavedChanges, useAction } from "../ui";
 
 const SETTING_LABELS: Record<string, string> = {
   maxGlobalReads: "Reads running at once, all connections",
@@ -51,9 +51,11 @@ function BrokerSettings() {
   const act = useAction();
   const [data, setData] = useState<SettingsData | null>(null);
   const [edits, setEdits] = useState<Record<string, string>>({});
-  const load = useCallback(async () => { const r = await get<SettingsData>("/settings"); if (r.ok) { setData(r.data); setEdits({}); } }, []);
+  const [error, setError] = useState<string | null>(null);
+  useUnsavedChanges(Object.keys(edits).length > 0);
+  const load = useCallback(async () => { const r = await get<SettingsData>("/settings"); if (r.ok) { setData(r.data); setEdits({}); setError(null); } else setError(r.error.message); }, []);
   useEffect(() => { void load(); }, [load]);
-  if (!data) return <Card title="Broker settings"><p className="muted">Loading…</p></Card>;
+  if (!data) return <Card title="Broker settings">{error ? <Callout tone="danger">{error}<button className="btn secondary" onClick={load}>Try again</button></Callout> : <p role="status" className="muted">Loading…</p>}</Card>;
 
   const value = (k: string) => edits[k] ?? String(data.values[k]);
   const bad = (k: string) => { const n = Number(value(k)); return !Number.isInteger(n) || n < data.limits[k].min || n > data.limits[k].max; };
@@ -70,7 +72,7 @@ function BrokerSettings() {
         ))}
       </div>
       <Check checked={value("enableFixtureProvider") === "1"} onChange={v => setEdits({ ...edits, enableFixtureProvider: v ? "1" : "0" })}>Enable the demo connection type (synthetic, never touches the network)</Check>
-      <div className="row"><button className="btn primary" disabled={act.busy || changed.length === 0 || changed.some(bad)} onClick={() => act.run("Save settings", () => post("/settings", { values: Object.fromEntries(changed.map(k => [k, Number(edits[k])])) }), load)}>Save settings</button></div>
+      <div className="row"><button className="btn secondary" disabled={act.busy} onClick={() => setEdits({})}>Discard changes</button><button className="btn primary" disabled={act.busy || changed.length === 0 || changed.some(bad)} onClick={() => act.run("Save settings", () => post("/settings", { values: Object.fromEntries(changed.map(k => [k, Number(edits[k])])) }), load)}>Save settings</button></div>
     </Card>
   );
 }
